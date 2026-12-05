@@ -1,0 +1,84 @@
+name: Pantau Update Repo Sumber
+
+on:
+  schedule:
+    - cron: "0 1 * * *" # 08:00 WIB setiap hari
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  check-upstream:
+    name: Cek Rilis Upstream
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Cek versi rilis terbaru ldjx7/multi-agent-account-manager
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current_version=$(jq -r '.version' src-tauri/tauri.conf.json)
+          echo "Versi lokal saat ini: $current_version"
+
+          release_json=$(gh api repos/ldjx7/multi-agent-account-manager/releases/latest 2>/dev/null || true)
+          if [ -z "$release_json" ]; then
+            echo "Tidak ada rilis atau gagal mengambil data rilis upstream."
+            exit 0
+          fi
+
+          tag_name=$(printf '%s' "$release_json" | jq -r '.tag_name // empty')
+          upstream_version="${tag_name#v}"
+          upstream_version="${upstream_version#V}"
+          html_url=$(printf '%s' "$release_json" | jq -r '.html_url // empty')
+          published_at=$(printf '%s' "$release_json" | jq -r '.published_at // empty')
+          body=$(printf '%s' "$release_json" | jq -r '.body // "Tidak ada catatan rilis."')
+
+          if [ -z "$tag_name" ] || [ -z "$upstream_version" ]; then
+            echo "Tag rilis upstream kosong."
+            exit 0
+          fi
+
+          echo "Versi upstream terbaru: $upstream_version ($tag_name)"
+          if [ "$upstream_version" = "$current_version" ]; then
+            echo "Versi sudah sama dengan repo sumber. Tidak ada update."
+            exit 0
+          fi
+
+          existing=$(gh issue list \
+            --repo "${{ github.repository }}" \
+            --state all \
+            --search "\"[Upstream Update] ${tag_name}\" in:title" \
+            --json number \
+            --jq 'length')
+
+          if [ "${existing:-0}" -gt 0 ]; then
+            echo "Issue untuk $tag_name sudah pernah dibuat sebelumnya."
+            exit 0
+          fi
+
+          issue_title="[Upstream Update] Rilis baru ${tag_name} tersedia di repo sumber"
+          issue_body=$(printf '%s\n' \
+            "Rilis baru ditemukan di repositori sumber [\`ldjx7/multi-agent-account-manager\`](${html_url})." \
+            "" \
+            "- **Versi aplikasi ini saat ini:** \`v${current_version}\`" \
+            "- **Versi terbaru repo sumber:** \`${tag_name}\` (dirilis: \`${published_at}\`)" \
+            "- **Tautan rilis:** ${html_url}" \
+            "" \
+            "### Catatan Rilis Repo Sumber" \
+            "${body}" \
+            "" \
+            "---" \
+            "" \
+            "### Langkah Sinkronisasi" \
+            "1. Tarik perubahan dari \`ldjx7/multi-agent-account-manager\` ke repo ini dengan tetap menjaga konfigurasi Android ARM64, \`id.aryarifki.maam\`, dan terjemahan Bahasa Indonesia (\`src/locales/id.ts\`)." \
+            "2. Perbarui versi di \`src-tauri/tauri.conf.json\` & \`package.json\`, lalu push tag rilis (misal \`${tag_name}\`) untuk memicu build APK + \`latest.json\` ke **In-App Updater**.")
+
+          gh issue create \
+            --repo "${{ github.repository }}" \
+            --title "$issue_title" \
+            --body "$issue_body"
+          echo "Berhasil membuat Issue notifikasi untuk $tag_name."

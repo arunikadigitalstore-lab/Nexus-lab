@@ -26,6 +26,8 @@
   - Ekspor/impor manual antar perangkat (Desktop ↔ Android) memakai file `.maam` terenkripsi AES-256-GCM.
 - **In-App Updater GitHub:**
   - Mengecek rilis terbaru langsung dari GitHub Releases [`aryarifki/MAAM`](https://github.com/aryarifki/MAAM/releases) dan mengunduh pembaruan APK.
+- **Pemantau Update Repo Sumber Otomatis:**
+  - Workflow [upstream-watch.yml](.github/workflows/upstream-watch.yml) mengecek rilis baru dari `ldjx7/multi-agent-account-manager` setiap hari (08:00 WIB) dan otomatis membuat **Issue** notifikasi di repositori ini jika ada versi baru.
 
 ---
 
