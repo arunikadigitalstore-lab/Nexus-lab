@@ -26,6 +26,8 @@ jobs:
     name: Android (ARM64)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: write
     env:
       NDK_VERSION: 28.2.13676358
       BUILD_TOOLS: 37.0.0
@@ -115,6 +117,27 @@ jobs:
             "$unsigned_apk"
       - name: Verify APK signature
         run: '"$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify "$RUNNER_TEMP"/muse-account-manager-android-arm64-*.apk'
+      - name: Publish direct debug APK (Pre-Release)
+        if: env.APK_VARIANT == 'debug'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk_file="$RUNNER_TEMP/muse-account-manager-android-arm64-debug.apk"
+          notes="Build debug ARM64 otomatis dari commit \`${GITHUB_SHA}\` ($(date -u +"%Y-%m-%d %H:%M:%S UTC"))."
+          if gh release view debug-latest >/dev/null 2>&1; then
+            gh release upload debug-latest "$apk_file" --clobber
+            gh release edit debug-latest --prerelease --title "Muse Account Manager (Debug ARM64)" --notes "$notes"
+          else
+            gh release create debug-latest "$apk_file" \
+              --prerelease \
+              --target "$GITHUB_SHA" \
+              --title "Muse Account Manager (Debug ARM64)" \
+              --notes "$notes"
+          fi
+          {
+            echo "### Unduh APK Langsung (Tanpa ZIP)"
+            echo "- [muse-account-manager-android-arm64-debug.apk](https://github.com/${GITHUB_REPOSITORY}/releases/download/debug-latest/muse-account-manager-android-arm64-debug.apk)"
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: android-arm64-${{ env.APK_VARIANT }}
@@ -219,3 +242,7 @@ jobs:
               --title "Muse Account Manager $RELEASE_TAG" \
               --notes-file "$pub_dir/release-notes.txt"
           fi
+          {
+            echo "### Unduh APK Rilis Langsung (Tanpa ZIP)"
+            echo "- [muse-account-manager-android-arm64-release.apk](https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/muse-account-manager-android-arm64-release.apk)"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -47,7 +47,9 @@ Karena kompilasi Android menggunakan Tauri 2 + Rust NDK + Android SDK, cara term
 3. Pilih `android_variant`:
    - **`debug`** *(bawaan)* — untuk build APK uji coba tanpa perlu mengatur *keystore signing* terlebih dahulu.
    - **`release`** — untuk build APK rilis bertanda tangan (memerlukan Secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`).
-4. Setelah selesai, unduh file APK dari bagian **Artifacts** (`android-arm64-debug` atau `android-arm64-release`).
+4. Setelah selesai, Anda bisa langsung mengunduh file **`.apk`** (tanpa `.zip`) dari:
+   - Halaman **Releases** (`debug-latest` untuk build `debug`, atau tag `v*` untuk build `release`), atau
+   - Tautan langsung di bagian **Summary** pada halaman hasil workflow.
 
 ### Build Frontend Lokal (Verifikasi TypeScript & Vite)
 
