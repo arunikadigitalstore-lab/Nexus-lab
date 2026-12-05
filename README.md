@@ -1,0 +1,61 @@
+# Muse Account Manager (Android)
+
+**Muse Account Manager** adalah aplikasi Android (minimal **Android 10 / API 29**) untuk mengelola banyak akun asisten AI dalam satu tempat dengan **isolasi sesi penuh**, **perpindahan akun cepat**, **pemantauan kuota real-time**, **jalur protokol native**, **Grup Kolaborasi Multi-AI**, serta **pengaturan proxy per-akun** yang seluruh antarmukanya menggunakan **Bahasa Indonesia**.
+
+> Proyek ini diadaptasi dari [`ldjx7/multi-agent-account-manager`](https://github.com/ldjx7/multi-agent-account-manager) (lisensi Apache-2.0) untuk target repositori [`aryarifki/MAAM`](https://github.com/aryarifki/MAAM).
+
+---
+
+## Fitur Utama (v1)
+
+- **Multi-Provider Penuh:**
+  - **Muse · Meta:** Protokol native Noise/Protobuf (termasuk lampiran media), deteksi email, sinkronisasi kuota & kuota tambahan, serta pratinjau *Space*.
+  - **Hark:** Login PKCE via browser sistem, sinkronisasi limit harian & bulanan.
+  - **Cue (`cue.im`):** RPC + Socket.IO streaming, Google OAuth, sinkronisasi Agent resmi & pembuatan Role kustom lokal terisolasi.
+  - **ChatGPT · Dot:** OpenAI OAuth PKCE, protokol `aeon`, sinkronisasi limit 5 jam/mingguan & saldo Credits.
+  - **Xiaodou:** Login nomor HP/kode verifikasi, QR, atau Cookie.
+  - **API Eksternal / Situs Kustom:** Endpoint kompatibel OpenAI & situs web terisolasi kustom.
+- **Grup Kolaborasi Multi-AI:**
+  - Gabungkan beberapa akun/provider dalam satu obrolan grup dengan 3 mode: **Paralel**, **Tinjauan Beruntun (*Review*)**, dan **Estafet A2A**.
+  - Mendukung `@anggota`, `@semua`, *Konteks Bersama*, dan ekspor obrolan ke Markdown.
+- **Proxy Per-Akun (Cara A — HTTP / SOCKS5 Upstream):**
+  - Setiap akun dapat diarahkan ke alamat proxy HTTP atau SOCKS5 yang berbeda (mis. lewat Clash/NekoBox/v2rayNG lokal atau proxy server eksternal).
+  - Baca panduan lengkapnya di **[docs/PANDUAN_PROXY_ANDROID.md](docs/PANDUAN_PROXY_ANDROID.md)**.
+- **Penyimpanan Internal Lokal & Sync Bundle:**
+  - Semua data tersimpan privat di memori internal HP (tanpa memerlukan server eksternal).
+  - Ekspor/impor manual antar perangkat (Desktop ↔ Android) memakai file `.maam` terenkripsi AES-256-GCM.
+- **In-App Updater GitHub:**
+  - Mengecek rilis terbaru langsung dari GitHub Releases [`aryarifki/MAAM`](https://github.com/aryarifki/MAAM/releases) dan mengunduh pembaruan APK.
+
+---
+
+## Dokumentasi
+
+- **[Panduan Lengkap Penggunaan Proxy di Android](docs/PANDUAN_PROXY_ANDROID.md)** — Tutorial langkah demi langkah menghubungkan proxy ke Clash for Android, NekoBox, v2rayNG, atau proxy eksternal.
+- **[Blueprint Aplikasi](docs/BLUEPRINT.md)** — Arsitektur Tauri 2 Mobile, desain modul, dan roadmap pengembangan.
+
+---
+
+## Cara Build APK Android via GitHub Actions
+
+Karena kompilasi Android menggunakan Tauri 2 + Rust NDK + Android SDK, cara termudah menghasilkan APK adalah melalui GitHub Actions di repositori ini:
+
+1. Buka tab **Actions** di repositori `aryarifki/MAAM`.
+2. Pilih workflow **Release** (`.github/workflows/release.yml`), lalu klik **Run workflow**.
+3. Pilih `android_variant`:
+   - **`debug`** — untuk build APK uji coba tanpa perlu mengatur *keystore signing* terlebih dahulu.
+   - **`release`** — untuk build APK rilis bertanda tangan (memerlukan Secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`).
+4. Setelah selesai, unduh file APK dari bagian **Artifacts** (`android-universal-debug` atau `android-universal-release`).
+
+### Build Frontend Lokal (Verifikasi TypeScript & Vite)
+
+```bash
+npm ci
+npm run build
+```
+
+---
+
+## Lisensi & Atribusi
+
+Proyek ini menggunakan lisensi **Apache License 2.0** (lihat [LICENSE](LICENSE)), mengadaptasi kode sumber dari [`ldjx7/multi-agent-account-manager`](https://github.com/ldjx7/multi-agent-account-manager).
