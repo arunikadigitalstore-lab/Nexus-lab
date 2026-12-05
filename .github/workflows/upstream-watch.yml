@@ -74,7 +74,7 @@ jobs:
             "---" \
             "" \
             "### Langkah Sinkronisasi" \
-            "1. Tarik perubahan dari \`ldjx7/multi-agent-account-manager\` ke repo ini dengan tetap menjaga konfigurasi Android ARM64, \`id.aryarifki.maam\`, dan terjemahan Bahasa Indonesia (\`src/locales/id.ts\`)." \
+            "1. Tarik perubahan dari \`ldjx7/multi-agent-account-manager\` ke repo ini dengan tetap menjaga konfigurasi Android ARM64, \`id.aryarifki.musemanager\`, dan terjemahan Bahasa Indonesia (\`src/locales/id.ts\`)." \
             "2. Perbarui versi di \`src-tauri/tauri.conf.json\` & \`package.json\`, lalu push tag rilis (misal \`${tag_name}\`) untuk memicu build APK + \`latest.json\` ke **In-App Updater**.")
 
           gh issue create \

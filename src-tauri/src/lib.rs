@@ -1804,24 +1804,24 @@ fn resolve_default_app_data_dir() -> Option<std::path::PathBuf> {
       std::path::PathBuf::from(home)
         .join("Library")
         .join("Application Support")
-        .join("id.aryarifki.maam")
+        .join("id.aryarifki.musemanager")
     });
   }
   #[cfg(windows)]
   {
     return std::env::var_os("APPDATA")
-      .map(|appdata| std::path::PathBuf::from(appdata).join("id.aryarifki.maam"));
+      .map(|appdata| std::path::PathBuf::from(appdata).join("id.aryarifki.musemanager"));
   }
   #[cfg(all(not(target_os = "macos"), not(windows)))]
   {
     if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-      return Some(std::path::PathBuf::from(xdg).join("id.aryarifki.maam"));
+      return Some(std::path::PathBuf::from(xdg).join("id.aryarifki.musemanager"));
     }
     std::env::var_os("HOME").map(|home| {
       std::path::PathBuf::from(home)
         .join(".local")
         .join("share")
-        .join("id.aryarifki.maam")
+        .join("id.aryarifki.musemanager")
     })
   }
 }

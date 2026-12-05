@@ -1,4 +1,4 @@
-package com.ldjx.accountmanager
+package id.aryarifki.musemanager
 
 import android.app.ActivityManager
 import android.content.ComponentCallbacks2

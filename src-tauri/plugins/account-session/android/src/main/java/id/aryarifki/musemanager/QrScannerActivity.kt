@@ -1,4 +1,4 @@
-package com.ldjx.accountmanager
+package id.aryarifki.musemanager
 
 import android.Manifest
 import android.content.pm.PackageManager
