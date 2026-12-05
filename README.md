@@ -36,16 +36,16 @@
 
 ---
 
-## Cara Build APK Android via GitHub Actions
+## Cara Build APK Android (ARM64) via GitHub Actions
 
-Karena kompilasi Android menggunakan Tauri 2 + Rust NDK + Android SDK, cara termudah menghasilkan APK adalah melalui GitHub Actions di repositori ini:
+Karena kompilasi Android menggunakan Tauri 2 + Rust NDK + Android SDK, cara termudah menghasilkan APK **ARM64** (`arm64-v8a`) adalah melalui GitHub Actions di repositori ini:
 
 1. Buka tab **Actions** di repositori `aryarifki/MAAM`.
-2. Pilih workflow **Release** (`.github/workflows/release.yml`), lalu klik **Run workflow**.
+2. Pilih workflow **Build Android ARM64 APK** (`.github/workflows/release.yml`), lalu klik **Run workflow**.
 3. Pilih `android_variant`:
-   - **`debug`** — untuk build APK uji coba tanpa perlu mengatur *keystore signing* terlebih dahulu.
+   - **`debug`** *(bawaan)* — untuk build APK uji coba tanpa perlu mengatur *keystore signing* terlebih dahulu.
    - **`release`** — untuk build APK rilis bertanda tangan (memerlukan Secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`).
-4. Setelah selesai, unduh file APK dari bagian **Artifacts** (`android-universal-debug` atau `android-universal-release`).
+4. Setelah selesai, unduh file APK dari bagian **Artifacts** (`android-arm64-debug` atau `android-arm64-release`).
 
 ### Build Frontend Lokal (Verifikasi TypeScript & Vite)
 
