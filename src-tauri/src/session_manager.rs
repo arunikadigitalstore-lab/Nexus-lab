@@ -5817,8 +5817,8 @@ impl SessionManager {
       }
     };
 
-    let had_startup_candidate = candidate.is_some();
-    if let Some(key) = candidate {
+    let had_startup_candidate = !cfg!(mobile) && candidate.is_some();
+    if let Some(key) = candidate.filter(|_| !cfg!(mobile)) {
       let _ = self.switch_account_internal(app, key, true).await;
     } else {
       let snap = self.get_snapshot().await;
