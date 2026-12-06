@@ -75,6 +75,26 @@ export function tHtml(source: string, ...values: MessageValue[]): string {
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 
+const BACKEND_EXACT_ID: Readonly<Record<string, string>> = {
+  "当前仓库尚未发布任何 GitHub Release 版本。":
+    "Belum ada versi GitHub Release stabil yang dipublikasikan di repositori ini.",
+  "正在连接下载服务器...": "Menghubungkan ke server unduhan...",
+  "正在下载安装包...": "Mengunduh paket pembaruan...",
+  "正在下载更新包...": "Mengunduh paket pembaruan...",
+  "正在校验安装包完整性...": "Memverifikasi integritas paket pembaruan...",
+  "正在校验更新包完整性...": "Memverifikasi integritas paket pembaruan...",
+  "安装包 SHA-256 校验失败，请重试":
+    "Verifikasi SHA-256 paket pembaruan gagal, silakan coba lagi.",
+  "更新包 SHA-256 校验失败，请重试":
+    "Verifikasi SHA-256 paket pembaruan gagal, silakan coba lagi.",
+  "请先开启“允许安装未知来源应用”，开启后返回再次点击安装":
+    "Aktifkan izin \"Instal aplikasi tidak dikenal\" di pengaturan Android, lalu kembali dan ketuk Instal lagi.",
+  "已调起系统安装器，请按提示完成覆盖更新":
+    "Penginstal sistem dibuka. Ikuti petunjuk untuk menyelesaikan pembaruan.",
+  "已有更新任务正在进行中": "Tugas pembaruan sedang berlangsung.",
+  "已下载更新包并打开文件": "Paket pembaruan diunduh dan dibuka.",
+};
+
 const BACKEND_EXACT_EN: Readonly<Record<string, string>> = {
   "每日上限": "Daily limit",
   "每月上限": "Monthly limit",
@@ -311,8 +331,13 @@ export function tBackend(source: string): string {
     return source;
   }
   const trimmed = source.trim();
-  if (language === "id" && Object.hasOwn(idTranslations, trimmed)) {
-    return idTranslations[trimmed];
+  if (language === "id") {
+    if (Object.hasOwn(idTranslations, trimmed)) {
+      return idTranslations[trimmed];
+    }
+    if (Object.hasOwn(BACKEND_EXACT_ID, trimmed)) {
+      return BACKEND_EXACT_ID[trimmed];
+    }
   }
   if (Object.hasOwn(enTranslations, trimmed)) {
     return enTranslations[trimmed];

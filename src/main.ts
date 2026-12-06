@@ -4258,7 +4258,7 @@ function renderUpdateModal(): string {
       </div>
     `;
   } else if (res) {
-    const noteText = res.releaseNotes.trim();
+    const noteText = tBackend(res.releaseNotes.trim());
     if (hasUpdate) {
       bodyHtml += `<div class="update-notes">${escapeHtml(noteText || t("包含稳定性改进与问题修复。"))}</div>`;
       if (!res.downloadUrl) {
