@@ -15349,10 +15349,33 @@ async function bootstrap(): Promise<void> {
   window.setInterval(() => {
     void maybeAutoCheckForUpdates();
   }, 30 * 60 * 1000);
+  let resumeSyncInFlight = false;
+  let lastResumeSyncAtMs = 0;
+  const refreshSnapshotFromBackend = async () => {
+    const now = Date.now();
+    if (resumeSyncInFlight || now - lastResumeSyncAtMs < 800) return;
+    resumeSyncInFlight = true;
+    lastResumeSyncAtMs = now;
+    try {
+      const next = await invoke<ManagerSnapshot>("get_manager_state");
+      const prevCount = snapshot?.accounts.length ?? 0;
+      snapshot = next;
+      syncAndroidDocumentZoom(clampUiZoomPercent(next.settings.uiZoomPercent));
+      syncViewModeFromSnapshot(next);
+      if (modal.kind === "none" || next.accounts.length !== prevCount) {
+        rerenderPreservingScroll();
+      }
+    } catch {
+    } finally {
+      resumeSyncInFlight = false;
+    }
+  };
+
   window.addEventListener("focus", () => {
     if (clearUnreadForActiveSelection(snapshot)) {
       rerenderPreservingScroll();
     }
+    void refreshSnapshotFromBackend();
     void maybeAutoCheckForUpdates();
   });
   window.addEventListener("blur", () => {
@@ -15399,6 +15422,7 @@ async function bootstrap(): Promise<void> {
       if (clearUnreadForActiveSelection(snapshot)) {
         rerenderPreservingScroll();
       }
+      void refreshSnapshotFromBackend();
       void maybeAutoCheckForUpdates();
     }
   });

@@ -870,29 +870,41 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
 
   if let Some(arr) = obj.get("accounts").and_then(|v| v.as_array()) {
     for item in arr {
-      let item_obj = item
-        .as_object()
-        .ok_or_else(|| "账号条目格式错误".to_string())?;
-      let raw_uuid = item_obj
+      let Some(item_obj) = item.as_object() else {
+        dirty = true;
+        continue;
+      };
+      let Some(raw_uuid) = item_obj
         .get("uuid")
         .or_else(|| item_obj.get("id"))
         .and_then(|v| v.as_str())
-        .ok_or_else(|| "账号缺少 UUID".to_string())?;
-      let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "账号 UUID 非法".to_string())?;
+      else {
+        dirty = true;
+        continue;
+      };
+      let Some(uuid) = normalize_uuid(raw_uuid) else {
+        dirty = true;
+        continue;
+      };
       let provider_id = match item_obj.get("providerId").or_else(|| item_obj.get("provider_id")) {
         Some(v) => {
-          let s = v.as_str().ok_or_else(|| "providerId 非法".to_string())?;
+          let Some(s) = v.as_str() else {
+            dirty = true;
+            continue;
+          };
           match ProviderId::parse(s) {
             Some(pid) => pid,
-            None if s.trim().to_ascii_lowercase().starts_with("custom-") => {
+            None => {
               dirty = true;
               continue;
             }
-            None => return Err(format!("未知服务标识: {s}")),
           }
         }
         None if is_legacy => ProviderId::muse(),
-        None => return Err("新版配置账号缺少 providerId".to_string()),
+        None => {
+          dirty = true;
+          continue;
+        }
       };
       if !provider_id.is_builtin() && !valid_custom_ids.contains(provider_id.as_str()) {
         dirty = true;
@@ -1873,21 +1885,21 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
   ))
 }
 
-pub fn save_store_atomic(path: &Path, store: &AccountsStoreFile) -> Result<(), String> {
+fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
   if let Some(parent) = path.parent() {
     fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
   }
-  let bytes = serde_json::to_vec_pretty(store).map_err(|e| format!("序列化配置失败: {e}"))?;
-  let tmp_name = format!(
-    ".accounts.json.tmp.{}",
-    Uuid::new_v4().simple()
-  );
+  let file_name = path
+    .file_name()
+    .and_then(|n| n.to_str())
+    .unwrap_or("accounts.json");
+  let tmp_name = format!(".{file_name}.tmp.{}", Uuid::new_v4().simple());
   let tmp_path = path.with_file_name(tmp_name);
 
   {
     let mut file = File::create(&tmp_path).map_err(|e| format!("创建临时配置文件失败: {e}"))?;
     file
-      .write_all(&bytes)
+      .write_all(bytes)
       .map_err(|e| format!("写入临时配置文件失败: {e}"))?;
     file
       .sync_all()
@@ -1896,12 +1908,57 @@ pub fn save_store_atomic(path: &Path, store: &AccountsStoreFile) -> Result<(), S
 
   fs::rename(&tmp_path, path).map_err(|e| {
     let _ = fs::remove_file(&tmp_path);
-    format!("原子替换 accounts.json 失败: {e}")
-  })
+    format!("原子替换 {file_name} 失败: {e}")
+  })?;
+
+  #[cfg(unix)]
+  if let Some(parent) = path.parent() {
+    if let Ok(dir) = File::open(parent) {
+      let _ = dir.sync_all();
+    }
+  }
+
+  Ok(())
+}
+
+pub fn save_store_atomic(path: &Path, store: &AccountsStoreFile) -> Result<(), String> {
+  let bytes = serde_json::to_vec_pretty(store).map_err(|e| format!("序列化配置失败: {e}"))?;
+  write_bytes_atomic(path, &bytes)?;
+
+  let bak_path = path.with_file_name("accounts.json.bak");
+  if !store.accounts.is_empty() || !bak_path.exists() {
+    let _ = write_bytes_atomic(&bak_path, &bytes);
+  }
+  Ok(())
+}
+
+fn try_load_store_file(path: &Path) -> Result<(AccountsStoreFile, bool), String> {
+  let raw = fs::read_to_string(path).map_err(|err| format!("Gagal membaca file: {err}"))?;
+  let parsed: Value =
+    serde_json::from_str(&raw).map_err(|_| "Format JSON konfigurasi rusak".to_string())?;
+  migrate_from_value(parsed)
 }
 
 pub fn load_or_migrate_store(path: &Path) -> LoadedAccountsStore {
+  let bak_path = path.with_file_name("accounts.json.bak");
+
   if !path.exists() {
+    if bak_path.exists() {
+      if let Ok((mut store, _)) = try_load_store_file(&bak_path) {
+        let conflicts = detect_conflicts(&store.accounts);
+        if !conflicts.is_empty() {
+          store.last_committed = None;
+        }
+        let _ = save_store_atomic(path, &store);
+        return LoadedAccountsStore {
+          store,
+          conflicts,
+          startup_notice: Some(
+            "File accounts.json hilang; data akun berhasil dipulihkan dari cadangan.".to_string(),
+          ),
+        };
+      }
+    }
     return LoadedAccountsStore {
       store: AccountsStoreFile::default(),
       conflicts: Vec::new(),
@@ -1909,35 +1966,31 @@ pub fn load_or_migrate_store(path: &Path) -> LoadedAccountsStore {
     };
   }
 
-  let raw = match fs::read_to_string(path) {
-    Ok(content) => content,
-    Err(err) => {
-      return LoadedAccountsStore {
-        store: AccountsStoreFile::default(),
-        conflicts: Vec::new(),
-        startup_notice: Some(format!("读取 accounts.json 失败，已回退管理页: {err}")),
-      };
-    }
-  };
-
-  let parsed: Value = match serde_json::from_str(&raw) {
-    Ok(v) => v,
-    Err(_) => {
-      return LoadedAccountsStore {
-        store: AccountsStoreFile::default(),
-        conflicts: Vec::new(),
-        startup_notice: Some("本地 accounts.json 配置损坏，已回退管理页".to_string()),
-      };
-    }
-  };
-
-  let (mut store, migrated) = match migrate_from_value(parsed) {
+  let (mut store, migrated) = match try_load_store_file(path) {
     Ok(res) => res,
-    Err(reason) => {
+    Err(err) => {
+      let corrupt_name = format!("accounts.json.corrupt.{}", now_ms());
+      let _ = fs::copy(path, path.with_file_name(corrupt_name));
+      if bak_path.exists() {
+        if let Ok((mut recovered, _)) = try_load_store_file(&bak_path) {
+          let conflicts = detect_conflicts(&recovered.accounts);
+          if !conflicts.is_empty() {
+            recovered.last_committed = None;
+          }
+          let _ = save_store_atomic(path, &recovered);
+          return LoadedAccountsStore {
+            store: recovered,
+            conflicts,
+            startup_notice: Some(format!(
+              "accounts.json bermasalah ({err}); data dipulihkan dari cadangan."
+            )),
+          };
+        }
+      }
       return LoadedAccountsStore {
         store: AccountsStoreFile::default(),
         conflicts: Vec::new(),
-        startup_notice: Some(format!("解析 accounts.json 失败（{reason}），已回退管理页")),
+        startup_notice: Some(format!("Gagal memuat accounts.json ({err}), kembali ke halaman kelola")),
       };
     }
   };
