@@ -37,42 +37,137 @@ import kotlin.concurrent.thread
 internal object AccountSessionLanguage {
     private const val PREFS_NAME = "maam_ui_prefs"
     private const val PREF_ENGLISH_KEY = "ui_english"
+    private const val PREF_LANG_KEY = "ui_language"
 
     @Volatile
-    var english = Locale.getDefault().language != "zh"
+    var language: String = "id"
+
+    @Volatile
+    var english: Boolean = false
+
+    private val ID_EXACT = mapOf(
+        "Download failed" to "Unduhan gagal",
+        "Failed to download update" to "Gagal mengunduh pembaruan",
+        "Downloads" to "Unduhan",
+        "Too many download redirects" to "Terlalu banyak pengalihan unduhan",
+        "Download redirect missing target URL" to "URL tujuan pengalihan unduhan tidak ada",
+        "Unsupported HTTP method" to "Metode HTTP tidak didukung",
+        "Unsupported download URL protocol" to "Protokol URL unduhan tidak didukung",
+        "Only HTTPS or private LAN HTTP URLs are allowed" to "Hanya URL HTTPS atau HTTP jaringan lokal privat yang diizinkan",
+        "Only HTTPS update URLs are allowed" to "Hanya URL pembaruan HTTPS yang diizinkan",
+        "Only http/https external URLs are allowed" to "Hanya URL eksternal http/https yang diizinkan",
+        "Only http/https authorization URLs are allowed" to "Hanya URL otorisasi http/https yang diizinkan",
+        "Session switched" to "Sesi dialihkan",
+        "Failed to save data" to "Gagal menyimpan data",
+        "Close" to "Tutup",
+        "Failed to write download chunk" to "Gagal menulis bagian unduhan",
+        "Switch request expired" to "Permintaan pindah akun kedaluwarsa",
+        "Failed to delete Android profile" to "Gagal menghapus profil Android",
+        "Refresh" to "Segarkan",
+        "Cancel" to "Batal",
+        "Response body too large" to "Ukuran respons terlalu besar",
+        "Failed to copy cookies. Please retry later." to "Gagal menyalin Cookie. Coba lagi nanti.",
+        "Installer SHA-256 verification failed. Please retry." to "Verifikasi SHA-256 penginstal gagal. Silakan coba lagi.",
+        "Failed to import cookies. Check format and retry." to "Gagal mengimpor Cookie. Periksa format lalu coba lagi.",
+        "Failed to export cookies. Please retry later." to "Gagal mengekspor Cookie. Coba lagi nanti.",
+        "Failed to export file" to "Gagal mengekspor file",
+        "Saved to Downloads: " to "Tersimpan di Unduhan: ",
+        "Saved to app downloads: " to "Tersimpan di unduhan aplikasi: ",
+        "Account profile does not exist" to "Profil akun tidak ditemukan",
+        "Open" to "Buka",
+        "QR Sync" to "Sinkron QR",
+        "File exceeds 256MB limit" to "Ukuran file melebihi batas 256 MB",
+        "Invalid data download link" to "Tautan unduhan data tidak valid",
+        "Unable to write file to Downloads" to "Tidak dapat menulis file ke folder Unduhan",
+        "Failed to write to clipboard. Please retry." to "Gagal menyalin ke papan klip. Silakan coba lagi.",
+        "Failed to create temporary download file" to "Gagal membuat file unduhan sementara",
+        "Unable to create file in Downloads" to "Tidak dapat membuat file di folder Unduhan",
+        "Could not open the QR scanner" to "Tidak dapat membuka pemindai QR",
+        "Unable to open auth tab" to "Tidak dapat membuka tab otorisasi",
+        "Failed to open URL in system browser" to "Gagal membuka URL di browser sistem",
+        "Unsupported download link protocol" to "Protokol tautan unduhan tidak didukung",
+        "No valid cookies found for Android profile. Check format." to "Tidak ada Cookie valid untuk profil Android. Periksa formatnya.",
+        "Failed to check Android WebView capabilities" to "Gagal memeriksa kemampuan Android WebView",
+        "Downloading installer…" to "Mengunduh penginstal…",
+        "Verifying installer integrity…" to "Memverifikasi integritas penginstal…",
+        "Verifying session…" to "Memverifikasi sesi…",
+        "Connecting to download server…" to "Menghubungkan ke server unduhan…",
+        "Target profile view is still active" to "Tampilan profil target masih aktif",
+        "System profile is busy; retry after restart" to "Profil sistem sedang sibuk; coba lagi setelah restart",
+        "System WebView does not support MULTI_PROFILE" to "WebView sistem tidak mendukung MULTI_PROFILE",
+        "Files → Downloads" to "File → Unduhan",
+        "Network download failed" to "Unduhan jaringan gagal",
+        "Network request failed" to "Permintaan jaringan gagal",
+        "No cookies to copy yet. Please sign in first." to "Belum ada Cookie untuk disalin. Silakan masuk terlebih dahulu.",
+        "Point the camera at a sync QR code" to "Arahkan kamera ke kode QR sinkronisasi",
+        "Enable \"Install unknown apps\" in settings, then return and tap Install again." to "Aktifkan izin \"Instal aplikasi tidak dikenal\" di pengaturan, lalu kembali dan ketuk Instal lagi.",
+        "System installer opened. Follow prompts to update." to "Penginstal sistem dibuka. Ikuti petunjuk untuk memperbarui."
+    )
 
     fun init(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        english = if (prefs.contains(PREF_ENGLISH_KEY)) {
-            prefs.getBoolean(PREF_ENGLISH_KEY, english)
-        } else {
-            Locale.getDefault().language != "zh"
+        val savedLang = prefs.getString(PREF_LANG_KEY, null)
+        language = when (savedLang) {
+            "id", "en", "zh-CN" -> savedLang
+            else -> if (prefs.contains(PREF_ENGLISH_KEY) && prefs.getBoolean(PREF_ENGLISH_KEY, false)) "en" else "id"
         }
+        english = language == "en"
     }
 
-    fun setEnglish(context: Context, value: Boolean) {
-        english = value
+    fun setLanguage(context: Context, lang: String) {
+        language = when (lang) {
+            "id", "en", "zh-CN" -> lang
+            else -> "id"
+        }
+        english = language == "en"
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(PREF_ENGLISH_KEY, value)
+            .putString(PREF_LANG_KEY, language)
+            .putBoolean(PREF_ENGLISH_KEY, english)
             .apply()
     }
 
-    fun text(chinese: String, english: String): String = if (this.english) english else chinese
+    fun text(chinese: String, english: String): String {
+        return when (language) {
+            "zh-CN" -> chinese
+            "en" -> english
+            else -> {
+                ID_EXACT[english]?.let { return it }
+                when {
+                    english.startsWith("Downloading ") -> "Mengunduh " + english.removePrefix("Downloading ")
+                    english.startsWith("Saving ") -> "Menyimpan " + english.removePrefix("Saving ")
+                    english.startsWith("Download failed: ") -> "Unduhan gagal: " + english.removePrefix("Download failed: ")
+                    english.startsWith("Failed to open account session: ") -> "Gagal membuka sesi akun: " + english.removePrefix("Failed to open account session: ")
+                    english.startsWith("Failed to download update (") -> "Gagal mengunduh pembaruan (" + english.removePrefix("Failed to download update (")
+                    english.startsWith("Server error (") -> "Galat server (" + english.removePrefix("Server error (")
+                    else -> english
+                }
+            }
+        }
+    }
 
     fun localizeTitle(raw: String): String {
-        if (!this.english) return raw
-        return raw
-            .replace("小豆 · 豆包", "Xiaodou · Doubao")
-            .replace("小豆", "Xiaodou")
-            .replace("已登录账号", "Signed-in account")
+        return when (language) {
+            "zh-CN" -> raw
+            "en" -> raw
+                .replace("小豆 · 豆包", "Xiaodou · Doubao")
+                .replace("小豆", "Xiaodou")
+                .replace("已登录账号", "Signed-in account")
+                .replace("待登录账号", "Pending account")
+            else -> raw
+                .replace("小豆 · 豆包", "Xiaodou · Doubao")
+                .replace("小豆", "Xiaodou")
+                .replace("已登录账号", "Akun masuk")
+                .replace("待登录账号", "Akun belum masuk")
+        }
     }
 }
 
 @InvokeArg
 class UiLanguageArgs {
     var english: Boolean = false
+    var language: String? = null
 }
 
 @InvokeArg
@@ -189,7 +284,9 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun setUiLanguage(invoke: Invoke) {
-        AccountSessionLanguage.setEnglish(activity, invoke.parseArgs(UiLanguageArgs::class.java).english)
+        val args = invoke.parseArgs(UiLanguageArgs::class.java)
+        val lang = args.language ?: if (args.english) "en" else "zh-CN"
+        AccountSessionLanguage.setLanguage(activity, lang)
         invoke.resolve(JSObject())
     }
 

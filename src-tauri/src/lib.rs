@@ -710,9 +710,10 @@ async fn set_app_language(
   if webview.label() != "manager" {
     return Err("Only the account manager can change the app language".to_string());
   }
-  let english = match language.as_str() {
-    "en" => true,
-    "zh-CN" => false,
+  let (english, normalized_lang) = match language.as_str() {
+    "id" => (false, "id"),
+    "en" => (true, "en"),
+    "zh-CN" => (false, "zh-CN"),
     _ => return Err("Unsupported app language".to_string()),
   };
 
@@ -732,7 +733,7 @@ async fn set_app_language(
   }
 
   #[cfg(mobile)]
-  platform::mobile::set_ui_language(&app, english).await?;
+  platform::mobile::set_ui_language(&app, normalized_lang).await?;
 
   Ok(())
 }

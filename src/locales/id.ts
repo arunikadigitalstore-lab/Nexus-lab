@@ -1045,5 +1045,10 @@ export const indonesian = {
   "已有结论（议题：{0}）": "Kesimpulan saat ini (Topik: {0})",
   "- 观点{0}: {1}": "- Poin {0}: {1}",
   "[附件: {0}]": "[Lampiran: {0}]",
+  "统一使用简体中文回复；直接给结论、关键依据和可执行方案，禁止客套和冗余铺垫。": "Selalu balas dalam Bahasa Indonesia yang ringkas; langsung berikan kesimpulan, alasan utama, dan langkah praktis tanpa basa-basi.",
+  "分析技术方案时优先检查边界情况、并发竞争、权限安全与资源占用，明确指出取舍与潜在风险。": "Saat meninjau solusi teknis, periksa kasus batas, kondisi balap (concurrency), keamanan izin, dan penggunaan sumber daya terlebih dahulu, lalu jelaskan untung-rugi serta risikonya.",
+  "若共享上下文或前序成员发言存在矛盾、假设漏洞或遗漏，请先指出修正，再给出补充判断。": "Jika konteks bersama atau jawaban anggota sebelumnya mengandung kontradiksi, asumsi keliru, atau kekurangan, koreksi hal tersebut terlebih dahulu sebelum menambahkan penilaian Anda.",
+  "待登录账号": "Akun belum masuk",
+  "账号 ": "Akun ",
   "叠号": "Muse Account Manager",
 } as const;

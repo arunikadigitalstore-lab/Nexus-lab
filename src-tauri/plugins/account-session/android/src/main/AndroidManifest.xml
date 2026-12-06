@@ -10,7 +10,9 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
-    <application android:networkSecurityConfig="@xml/maam_network_security_config">
+    <application
+        android:allowBackup="false"
+        android:networkSecurityConfig="@xml/maam_network_security_config">
         <activity
             android:name="id.aryarifki.musemanager.AccountWebActivity"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode"

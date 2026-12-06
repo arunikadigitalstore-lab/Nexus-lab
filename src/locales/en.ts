@@ -1045,5 +1045,10 @@ export const english = {
   "已有结论（议题：{0}）": "Existing conclusion (Topic: {0})",
   "- 观点{0}: {1}": "- Point {0}: {1}",
   "[附件: {0}]": "[Attachment: {0}]",
+  "统一使用简体中文回复；直接给结论、关键依据和可执行方案，禁止客套和冗余铺垫。": "Always reply in concise English; lead directly with the conclusion, key reasons, and actionable steps without filler.",
+  "分析技术方案时优先检查边界情况、并发竞争、权限安全与资源占用，明确指出取舍与潜在风险。": "When reviewing technical proposals, check edge cases, concurrency races, security permissions, and resource usage first, and clearly state trade-offs and risks.",
+  "若共享上下文或前序成员发言存在矛盾、假设漏洞或遗漏，请先指出修正，再给出补充判断。": "If the shared context or earlier replies contain contradictions, flawed assumptions, or omissions, point them out first before adding your judgment.",
+  "待登录账号": "Pending sign-in",
+  "账号 ": "Account ",
   "叠号": "叠号",
 } as const;
