@@ -535,9 +535,33 @@ const BACKEND_PATTERN_RULES_ID: ReadonlyArray<readonly [RegExp, (...args: string
   }],
   [/^(?:ChatGPT|Cue) 登录已失效 \(HTTP (\d+)\)$/, (_, code) => `Sesi masuk kedaluwarsa (HTTP ${code})`],
   [/^小豆(?:会话|登录态)已失效\s*\(([^)]+)\)$/, (_, code) => `Sesi Xiaodou kedaluwarsa (${code})`],
+  [/^Dot 接口 (.+?) 返回 HTTP (\d+)(?:[:：]\s*(.*))?$/, (_, path, code, detail) => {
+    if (code === "404" && path.startsWith("/tbo")) {
+      return "Akun OpenAI ini belum memiliki akses fitur ChatGPT Dot (endpoint /tbo HTTP 404). Gunakan akun yang mendukung Dot, atau tambahkan ChatGPT biasa lewat Situs Kustom / OpenAI API.";
+    }
+    return detail ? `Endpoint Dot ${path} mengembalikan HTTP ${code}: ${detail}` : `Endpoint Dot ${path} mengembalikan HTTP ${code}`;
+  }],
+  [/^(.+?) 接口 (.+?) 返回 HTTP (\d+)(?:[:：]\s*(.*))?$/, (_, svc, path, code, detail) => (detail ? `Endpoint ${svc} ${path} mengembalikan HTTP ${code}: ${detail}` : `Endpoint ${svc} ${path} mengembalikan HTTP ${code}`)],
   [/^(.+?)（HTTP\s*(\d+)）$/, (_, msg, code) => `${tBackend(msg)} (HTTP ${code})`],
   [/^(.+?)\s*\(HTTP\s*(\d+)\)$/, (_, msg, code) => `${tBackend(msg)} (HTTP ${code})`],
 ];
+
+function sanitizeRemainingCjkForIndonesian(text: string): string {
+  if (!CJK_RE.test(text)) return text;
+  const httpMatch = text.match(/HTTP\s*(\d{3})/i);
+  const asciiParts = text
+    .replace(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[:：,，.。;；\-\s]+|[:：,，.。;；\-\s]+$/g, "")
+    .trim();
+  if (asciiParts && /[A-Za-z0-9]/.test(asciiParts)) {
+    return `Terjadi galat pada layanan (${asciiParts})`;
+  }
+  if (httpMatch) {
+    return `Terjadi galat pada layanan (HTTP ${httpMatch[1]}).`;
+  }
+  return "Terjadi galat pada layanan. Silakan coba lagi atau periksa status akun dan koneksi Anda.";
+}
 
 export function tBackend(source: string): string {
   if (language === "zh-CN" || !source || !CJK_RE.test(source)) {
@@ -554,9 +578,10 @@ export function tBackend(source: string): string {
     for (const [re, formatter] of BACKEND_PATTERN_RULES_ID) {
       const match = trimmed.match(re);
       if (match) {
-        return formatter(...match);
+        return sanitizeRemainingCjkForIndonesian(formatter(...match));
       }
     }
+    return sanitizeRemainingCjkForIndonesian(trimmed);
   }
   if (Object.hasOwn(enTranslations, trimmed)) {
     return enTranslations[trimmed];

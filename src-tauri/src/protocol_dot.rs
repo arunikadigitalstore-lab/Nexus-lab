@@ -324,15 +324,20 @@ async fn backend_api_json(
         .and_then(|d| d.get("message").or(Some(d)))
         .or_else(|| parsed.get("message")),
     )
-    .unwrap_or_else(|| "当前账号暂无 Dot 权限或需要 Plus / Pro 订阅".to_string());
+    .unwrap_or_else(|| "Akun ini belum memiliki izin ChatGPT Dot atau memerlukan langganan Plus / Pro.".to_string());
     return ProtocolOutcome::FallbackWebView(msg);
   }
   if !status.is_success() {
+    if status.as_u16() == 404 && path.starts_with("/tbo") {
+      return ProtocolOutcome::FallbackWebView(
+        "Akun OpenAI ini belum memiliki akses fitur ChatGPT Dot (endpoint /tbo HTTP 404). Gunakan akun yang mendukung Dot, atau tambahkan ChatGPT biasa lewat Situs Kustom / OpenAI API.".to_string(),
+      );
+    }
     let snip: String = raw.trim().chars().take(180).collect();
     let msg = if snip.is_empty() {
-      format!("Dot 接口 {path} 返回 HTTP {}", status.as_u16())
+      format!("Endpoint Dot {path} mengembalikan HTTP {}", status.as_u16())
     } else {
-      format!("Dot 接口 {path} 返回 HTTP {}: {snip}", status.as_u16())
+      format!("Endpoint Dot {path} mengembalikan HTTP {}: {snip}", status.as_u16())
     };
     return ProtocolOutcome::FallbackWebView(msg);
   }

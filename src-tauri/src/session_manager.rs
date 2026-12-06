@@ -23777,7 +23777,7 @@ impl SessionManager {
               msg_id,
               GroupReplyStatus::Error,
               None,
-              Some(Some("移动端仅支持 Hark / Muse 协议直连或 OpenAI API 成员，请确认账号已登录并开启协议直连".to_string())),
+              Some(Some("Mode mobile hanya mendukung anggota protokol langsung (Muse / Hark / Cue / Dot / Xiaodou) atau OpenAI API. Pastikan akun sudah masuk dan protokol langsung aktif.".to_string())),
               true,
             )
             .await;
