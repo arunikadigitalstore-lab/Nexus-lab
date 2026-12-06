@@ -44,6 +44,45 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ hashFiles('src-tauri/plugins/**/build.gradle.kts', 'src-tauri/Cargo.lock') }}
+          restore-keys: |
+            gradle-android-
+      - name: Configure Gradle Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-mirror.gradle << 'EOF'
+          def gcsCentral = "https://maven-central.storage-download.googleapis.com/maven2/"
+          gradle.settingsEvaluated { settings ->
+            settings.pluginManagement {
+              repositories {
+                maven { url gcsCentral }
+                google()
+                gradlePluginPortal()
+                mavenCentral()
+              }
+            }
+          }
+          allprojects {
+            buildscript {
+              repositories {
+                maven { url gcsCentral }
+                google()
+                mavenCentral()
+              }
+            }
+            repositories {
+              maven { url gcsCentral }
+              google()
+              mavenCentral()
+            }
+          }
+          EOF
       - name: Install Android SDK and NDK
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "platforms;android-37.0" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION"
