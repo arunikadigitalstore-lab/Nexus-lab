@@ -206,16 +206,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Verify version consistency
-        run: |
-          v_tauri=$(jq -r '.version' src-tauri/tauri.conf.json)
-          v_pkg=$(jq -r '.version' package.json)
-          v_cargo=$(sed -n 's/^version = "\([^"]*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)
-          echo "Versions -> tauri.conf.json=$v_tauri, package.json=$v_pkg, Cargo.toml=$v_cargo"
-          if [ "$v_tauri" != "$v_pkg" ] || [ "$v_tauri" != "$v_cargo" ]; then
-            echo "Version mismatch across tauri.conf.json, package.json, and Cargo.toml" >&2
-            exit 1
-          fi
           fetch-depth: 0
       - uses: actions/download-artifact@v7
         with:
