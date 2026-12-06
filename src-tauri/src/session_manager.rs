@@ -5122,9 +5122,9 @@ impl SessionManager {
     let trimmed = collapsed.trim();
     if trimmed.is_empty() {
       return if has_media {
-        "[收到图片/附件回复]".to_string()
+        "[Balasan gambar/lampiran diterima]".to_string()
       } else {
-        "收到新回复".to_string()
+        "Balasan baru diterima".to_string()
       };
     }
     let mut chars = trimmed.chars();
@@ -5308,7 +5308,7 @@ impl SessionManager {
           &acc.alias,
           &provider_label,
           "logged_out",
-          "登录态已失效，请在看板中重新登录或切换其他可用账号",
+          "Sesi login kedaluwarsa. Silakan masuk ulang atau beralih ke akun lain yang tersedia.",
         )
         .await;
       return;
@@ -5324,7 +5324,7 @@ impl SessionManager {
           &acc.alias,
           &provider_label,
           "quota_depleted",
-          "当前账号额度已耗尽，建议在看板中一键切换到其他可用账号",
+          "Kuota akun ini sudah habis. Disarankan beralih ke akun lain yang masih memiliki kuota.",
         )
         .await;
     } else {
@@ -5335,9 +5335,9 @@ impl SessionManager {
     if let Some(exp) = acc.cookie_expires_at_ms {
       if exp <= now || exp.saturating_sub(now) <= 24 * 3600 * 1000 {
         let msg = if exp <= now {
-          "Cookie 已过期，请及时刷新或重新登录"
+          "Cookie sudah kedaluwarsa. Harap segera segarkan atau masuk ulang."
         } else {
-          "Cookie 将在 24 小时内过期，建议提前续签"
+          "Cookie akan kedaluwarsa dalam 24 jam. Disarankan untuk memperbaruinya lebih awal."
         };
         self
           .maybe_emit_account_health_alert(
@@ -5362,12 +5362,12 @@ impl SessionManager {
     enable_sound: bool,
   ) -> Result<(), String> {
     if !enable_popup && !enable_sound {
-      return Err("请至少开启「系统弹窗通知」或「提示音」中的一项".to_string());
+      return Err("Aktifkan minimal salah satu opsi: Notifikasi Sistem atau Suara Notifikasi.".to_string());
     }
     let payload = AiReplyNotificationPayload {
       kind: "test".to_string(),
       title: "Muse Account Manager · Uji Notifikasi".to_string(),
-      body: "AI 回复通知已启用".to_string(),
+      body: "Notifikasi balasan AI telah diaktifkan.".to_string(),
       provider_id: None,
       account_uuid: None,
       group_id: None,
@@ -5392,12 +5392,12 @@ impl SessionManager {
         notif
           .builder()
           .title("Muse Account Manager · Uji Notifikasi")
-          .body("AI 回复通知已启用")
+          .body("Notifikasi balasan AI telah diaktifkan.")
           .show()
-          .map_err(|e| format!("发送测试通知失败: {e}"))
+          .map_err(|e| format!("Gagal mengirim notifikasi uji coba: {e}"))
       })
       .await
-      .map_err(|e| format!("通知任务异常: {e}"))??;
+      .map_err(|e| format!("Tugas notifikasi bermasalah: {e}"))??;
     }
     Ok(())
   }
