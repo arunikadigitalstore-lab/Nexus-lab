@@ -35,7 +35,7 @@ use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
-pub const APP_TITLE: &str = "Muse Account Manager";
+pub const APP_TITLE: &str = "Nexus Lab";
 const MAX_GROUP_MEMBERS: usize = 30;
 const REVIEW_INLINE_CHAR_LIMIT: usize = 1200;
 const REVIEW_FALLBACK_CHAR_LIMIT: usize = 4500;
@@ -5366,7 +5366,7 @@ impl SessionManager {
     }
     let payload = AiReplyNotificationPayload {
       kind: "test".to_string(),
-      title: "Muse Account Manager · Uji Notifikasi".to_string(),
+      title: "Nexus Lab · Uji Notifikasi".to_string(),
       body: "Notifikasi balasan AI telah diaktifkan.".to_string(),
       provider_id: None,
       account_uuid: None,
@@ -5387,11 +5387,11 @@ impl SessionManager {
           perm = notif.request_permission().unwrap_or(PermissionState::Denied);
         }
         if perm != PermissionState::Granted {
-          return Err("Izin notifikasi sistem belum diberikan. Harap izinkan Muse Account Manager mengirim notifikasi di pengaturan sistem.".to_string());
+          return Err("Izin notifikasi sistem belum diberikan. Harap izinkan Nexus Lab mengirim notifikasi di pengaturan sistem.".to_string());
         }
         notif
           .builder()
-          .title("Muse Account Manager · Uji Notifikasi")
+          .title("Nexus Lab · Uji Notifikasi")
           .body("Notifikasi balasan AI telah diaktifkan.")
           .show()
           .map_err(|e| format!("Gagal mengirim notifikasi uji coba: {e}"))
@@ -9167,7 +9167,7 @@ impl SessionManager {
       return match tokio::time::timeout(std::time::Duration::from_secs(600), rx).await {
         Ok(Ok(res)) => res,
         Ok(Err(_)) => Err("Cue 登录回调等待被中断".to_string()),
-        Err(_) => Err("Waktu tunggu otorisasi browser melebihi 10 menit; jika nanti Anda mengetuk Buka Muse Account Manager di browser, proses sinkronisasi tetap akan selesai otomatis.".to_string()),
+        Err(_) => Err("Waktu tunggu otorisasi browser melebihi 10 menit; jika nanti Anda mengetuk Buka Nexus Lab di browser, proses sinkronisasi tetap akan selesai otomatis.".to_string()),
       };
     }
 
@@ -9207,7 +9207,7 @@ impl SessionManager {
       return match tokio::time::timeout(std::time::Duration::from_secs(600), rx).await {
         Ok(Ok(res)) => res,
         Ok(Err(_)) => Err("Cue 登录回调等待被中断".to_string()),
-        Err(_) => Err("Waktu tunggu otorisasi browser melebihi 10 menit; silakan kembali ke Muse Account Manager setelah login atau tempel Token.".to_string()),
+        Err(_) => Err("Waktu tunggu otorisasi browser melebihi 10 menit; silakan kembali ke Nexus Lab setelah login atau tempel Token.".to_string()),
       };
     }
 
@@ -11002,7 +11002,7 @@ impl SessionManager {
           let html = Self::format_dot_oauth_callback_html(
             false,
             "授权校验失败",
-            "Callback tidak memiliki kode otorisasi atau state tidak cocok. Silakan kembali ke Muse Account Manager dan ulangi login.",
+            "Callback tidak memiliki kode otorisasi atau state tidak cocok. Silakan kembali ke Nexus Lab dan ulangi login.",
           );
           let resp = format!(
             "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -11026,7 +11026,7 @@ impl SessionManager {
             let html = Self::format_dot_oauth_callback_html(
               true,
               "授权成功，可关闭此标签页",
-              "Sinkronisasi kredensial ChatGPT Dot selesai. Silakan kembali ke Muse Account Manager untuk melanjutkan obrolan.",
+              "Sinkronisasi kredensial ChatGPT Dot selesai. Silakan kembali ke Nexus Lab untuk melanjutkan obrolan.",
             );
             let resp = format!(
               "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -21672,11 +21672,11 @@ impl SessionManager {
         for (offset, (member_key, alias, auto_ch)) in target_accounts.into_iter().enumerate() {
           let stage_label = if workflow_mode == GroupWorkflowMode::Review && total_targets >= 2 {
             if offset == 0 {
-              Some("方案初稿".to_string())
+              Some("Draf awal".to_string())
             } else if offset + 1 == total_targets && total_targets >= 3 {
-              Some("综合定稿".to_string())
+              Some("Draf final".to_string())
             } else {
-              Some("交叉评审".to_string())
+              Some("Tinjauan silang".to_string())
             }
           } else {
             None
@@ -24660,7 +24660,7 @@ impl SessionManager {
 
         let format_with_body = |body: &str| -> String {
           if is_hark {
-            if stage_label.as_deref() == Some("综合定稿") {
+            if stage_label.as_deref() == Some("Draf final") {
               format!(
                 "请结合以下待完善方案与修改建议，为我整理输出最终可直接落地的完整结论，请直接在回复正文完整输出内容，不要省略：\n{body}"
               )
@@ -24669,7 +24669,7 @@ impl SessionManager {
                 "以下是一份待完善的方案要点，请直接为我指出其中的漏洞、边界风险与遗漏并给出具体修改建议，请直接在回复正文完整输出内容，不要省略：\n{body}"
               )
             }
-          } else if stage_label.as_deref() == Some("综合定稿") {
+          } else if stage_label.as_deref() == Some("Draf final") {
             format!("请结合以下初稿与审阅意见，整合输出最终可直接落地的完整结论：\n{body}")
           } else {
             format!("请检查以下初稿中的漏洞、边界风险与遗漏，并给出具体修正建议：\n{body}")
@@ -24682,7 +24682,7 @@ impl SessionManager {
         } else {
           let filename = format!("review-stage-{pos}.md");
           let attachment_note = if is_hark {
-            if stage_label.as_deref() == Some("综合定稿") {
+            if stage_label.as_deref() == Some("Draf final") {
               format!(
                 "请完整阅读我附带的 `{filename}` 文档（内含前期方案与修改建议），为我整理输出最终可直接落地的完整结论，请直接在回复正文完整输出内容，不要省略。"
               )
@@ -24691,7 +24691,7 @@ impl SessionManager {
                 "请完整阅读我附带的 `{filename}` 文档（内含待完善的方案要点），直接为我指出其中的漏洞、边界风险与遗漏并给出具体修改建议，请直接在回复正文完整输出内容，不要省略。"
               )
             }
-          } else if stage_label.as_deref() == Some("综合定稿") {
+          } else if stage_label.as_deref() == Some("Draf final") {
             format!(
               "请完整阅读附件 `{filename}` 中的初稿与审阅意见，整合输出最终可直接落地的完整结论。"
             )

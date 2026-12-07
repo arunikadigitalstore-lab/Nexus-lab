@@ -720,9 +720,9 @@ async fn set_app_language(
   #[cfg(desktop)]
   {
     let (toggle, quit, tooltip) = if english {
-      ("Show / Hide Window", "Quit Muse Account Manager", "Muse Account Manager · AI Account Manager")
+      ("Show / Hide Window", "Quit Nexus Lab", "Nexus Lab · AI Account Manager")
     } else {
-      ("Tampilkan / Sembunyikan Jendela", "Keluar dari Muse Account Manager", "Muse Account Manager · Pengelola Multi-Akun AI")
+      ("Tampilkan / Sembunyikan Jendela", "Keluar dari Nexus Lab", "Nexus Lab · Pengelola Multi-Akun AI")
     };
     let items = app.state::<TrayItems>();
     items.toggle.set_text(toggle).map_err(|err| err.to_string())?;
@@ -1805,24 +1805,24 @@ fn resolve_default_app_data_dir() -> Option<std::path::PathBuf> {
       std::path::PathBuf::from(home)
         .join("Library")
         .join("Application Support")
-        .join("id.aryarifki.musemanager")
+        .join("id.nexuslab.app")
     });
   }
   #[cfg(windows)]
   {
     return std::env::var_os("APPDATA")
-      .map(|appdata| std::path::PathBuf::from(appdata).join("id.aryarifki.musemanager"));
+      .map(|appdata| std::path::PathBuf::from(appdata).join("id.nexuslab.app"));
   }
   #[cfg(all(not(target_os = "macos"), not(windows)))]
   {
     if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-      return Some(std::path::PathBuf::from(xdg).join("id.aryarifki.musemanager"));
+      return Some(std::path::PathBuf::from(xdg).join("id.nexuslab.app"));
     }
     std::env::var_os("HOME").map(|home| {
       std::path::PathBuf::from(home)
         .join(".local")
         .join("share")
-        .join("id.aryarifki.musemanager")
+        .join("id.nexuslab.app")
     })
   }
 }
@@ -1893,7 +1893,7 @@ pub fn run() {
 
         let toggle_item = MenuItem::with_id(app, "tray_toggle", "显示 / 隐藏窗口", true, None::<&str>)?;
         let sep_item = PredefinedMenuItem::separator(app)?;
-        let quit_item = MenuItem::with_id(app, "tray_quit", "Keluar dari Muse Account Manager", true, None::<&str>)?;
+        let quit_item = MenuItem::with_id(app, "tray_quit", "Keluar dari Nexus Lab", true, None::<&str>)?;
         let tray_menu = Menu::with_items(app, &[&toggle_item, &sep_item, &quit_item])?;
         let tray_icon = match app.default_window_icon().cloned() {
           Some(icon) => icon,
@@ -1902,7 +1902,7 @@ pub fn run() {
         let _tray = TrayIconBuilder::with_id("main-tray")
           .icon(tray_icon)
           .menu(&tray_menu)
-          .tooltip("Muse Account Manager · Pengelola Multi-Akun AI")
+          .tooltip("Nexus Lab · Pengelola Multi-Akun AI")
           .show_menu_on_left_click(false)
           .on_menu_event(|app_handle, event| match event.id().as_ref() {
             "tray_toggle" => SessionManager::toggle_main_window(app_handle),

@@ -18,7 +18,7 @@ function loadLanguage(): AppLanguage {
 
 let language = loadLanguage();
 document.documentElement.lang = language;
-document.title = "Muse Account Manager";
+document.title = "Nexus Lab";
 
 export function getLanguage(): AppLanguage {
   return language;
@@ -27,7 +27,7 @@ export function getLanguage(): AppLanguage {
 export function setLanguage(next: AppLanguage): void {
   language = next;
   document.documentElement.lang = next;
-  document.title = "Muse Account Manager";
+  document.title = "Nexus Lab";
   try {
     localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
   } catch {

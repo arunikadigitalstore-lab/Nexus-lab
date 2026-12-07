@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Muse Account Manager",
-  "version": "0.5.4",
-  "identifier": "id.aryarifki.musemanager",
+  "productName": "Nexus Lab",
+  "version": "0.6.0",
+  "identifier": "id.nexuslab.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -17,7 +17,7 @@
   },
   "bundle": {
     "active": true,
-    "shortDescription": "Pengelola Multi-Akun Asisten AI",
+    "shortDescription": "Aplikasi tim AI — banyak akun asisten dalam satu tempat",
     "targets": ["dmg", "nsis"],
     "macOS": {
       "minimumSystemVersion": "14.0"

@@ -141,7 +141,7 @@ jobs:
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" sign \
             --ks "$debug_ks" --ks-key-alias androiddebugkey \
             --ks-pass pass:android --key-pass pass:android \
-            --out "$RUNNER_TEMP/muse-account-manager-android-arm64-debug.apk" \
+            --out "$RUNNER_TEMP/nexus-lab-android-arm64-debug.apk" \
             "$unsigned_apk"
       - name: Sign release APK (ARM64)
         if: env.APK_VARIANT == 'release'
@@ -164,35 +164,35 @@ jobs:
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" sign \
             --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
             --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
-            --out "$RUNNER_TEMP/muse-account-manager-android-arm64-release.apk" \
+            --out "$RUNNER_TEMP/nexus-lab-android-arm64-release.apk" \
             "$unsigned_apk"
       - name: Verify APK signature
-        run: '"$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify "$RUNNER_TEMP"/muse-account-manager-android-arm64-*.apk'
+        run: '"$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify "$RUNNER_TEMP"/nexus-lab-android-arm64-*.apk'
       - name: Publish direct debug APK (Pre-Release)
         if: env.APK_VARIANT == 'debug'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          apk_file="$RUNNER_TEMP/muse-account-manager-android-arm64-debug.apk"
+          apk_file="$RUNNER_TEMP/nexus-lab-android-arm64-debug.apk"
           notes="Build debug ARM64 otomatis dari commit \`${GITHUB_SHA}\` ($(date -u +"%Y-%m-%d %H:%M:%S UTC"))."
           if gh release view debug-latest >/dev/null 2>&1; then
             gh release upload debug-latest "$apk_file" --clobber
-            gh release edit debug-latest --prerelease --title "Muse Account Manager (Debug ARM64)" --notes "$notes"
+            gh release edit debug-latest --prerelease --title "Nexus Lab (Debug ARM64)" --notes "$notes"
           else
             gh release create debug-latest "$apk_file" \
               --prerelease \
               --target "$GITHUB_SHA" \
-              --title "Muse Account Manager (Debug ARM64)" \
+              --title "Nexus Lab (Debug ARM64)" \
               --notes "$notes"
           fi
           {
             echo "### Unduh APK Langsung (Tanpa ZIP)"
-            echo "- [muse-account-manager-android-arm64-debug.apk](https://github.com/${GITHUB_REPOSITORY}/releases/download/debug-latest/muse-account-manager-android-arm64-debug.apk)"
+            echo "- [nexus-lab-android-arm64-debug.apk](https://github.com/${GITHUB_REPOSITORY}/releases/download/debug-latest/nexus-lab-android-arm64-debug.apk)"
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: android-arm64-${{ env.APK_VARIANT }}
-          path: ${{ runner.temp }}/muse-account-manager-android-arm64-*.apk
+          path: ${{ runner.temp }}/nexus-lab-android-arm64-*.apk
           if-no-files-found: error
 
   publish:
@@ -222,7 +222,7 @@ jobs:
             exit 1
           fi
 
-          cp "$android_apk" "$pub_dir/muse-account-manager-android-arm64-release.apk"
+          cp "$android_apk" "$pub_dir/nexus-lab-android-arm64-release.apk"
 
           cfg_version=$(jq -r '.version' src-tauri/tauri.conf.json)
           if [ "${{ github.ref_type }}" = "tag" ]; then
@@ -233,8 +233,8 @@ jobs:
             tag="v${version}"
           fi
 
-          apk_sha=$(sha256sum "$pub_dir/muse-account-manager-android-arm64-release.apk" | awk '{print $1}')
-          apk_size=$(stat -c%s "$pub_dir/muse-account-manager-android-arm64-release.apk")
+          apk_sha=$(sha256sum "$pub_dir/nexus-lab-android-arm64-release.apk" | awk '{print $1}')
+          apk_size=$(stat -c%s "$pub_dir/nexus-lab-android-arm64-release.apk")
 
           base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}"
           pub_date=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -251,7 +251,7 @@ jobs:
             --arg notes "$notes" \
             --arg pub_date "$pub_date" \
             --arg release_page_url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}" \
-            --arg apk_url "${base_url}/muse-account-manager-android-arm64-release.apk" \
+            --arg apk_url "${base_url}/nexus-lab-android-arm64-release.apk" \
             --arg apk_sha "$apk_sha" \
             --argjson apk_size "$apk_size" \
             '{
@@ -263,7 +263,7 @@ jobs:
                 android: {
                   url: $apk_url,
                   sha256: $apk_sha,
-                  filename: "muse-account-manager-android-arm64-release.apk",
+                  filename: "nexus-lab-android-arm64-release.apk",
                   size: $apk_size
                 }
               }
@@ -277,12 +277,12 @@ jobs:
         run: |
           pub_dir="$RUNNER_TEMP/publish"
           files=(
-            "$pub_dir/muse-account-manager-android-arm64-release.apk"
+            "$pub_dir/nexus-lab-android-arm64-release.apk"
             "$pub_dir/latest.json"
           )
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
-            gh release edit "$RELEASE_TAG" --title "Muse Account Manager $RELEASE_TAG" --notes-file "$pub_dir/release-notes.txt"
+            gh release edit "$RELEASE_TAG" --title "Nexus Lab $RELEASE_TAG" --notes-file "$pub_dir/release-notes.txt"
           else
             extra_args=()
             if [ "${{ github.ref_type }}" != "tag" ]; then
@@ -290,10 +290,10 @@ jobs:
             fi
             gh release create "$RELEASE_TAG" "${files[@]}" \
               "${extra_args[@]}" \
-              --title "Muse Account Manager $RELEASE_TAG" \
+              --title "Nexus Lab $RELEASE_TAG" \
               --notes-file "$pub_dir/release-notes.txt"
           fi
           {
             echo "### Unduh APK Rilis Langsung (Tanpa ZIP)"
-            echo "- [muse-account-manager-android-arm64-release.apk](https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/muse-account-manager-android-arm64-release.apk)"
+            echo "- [nexus-lab-android-arm64-release.apk](https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/nexus-lab-android-arm64-release.apk)"
           } >> "$GITHUB_STEP_SUMMARY"
