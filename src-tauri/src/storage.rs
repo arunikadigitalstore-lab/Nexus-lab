@@ -427,6 +427,7 @@ pub enum GroupWorkflowMode {
   Parallel,
   Review,
   A2aRelay,
+  Discussion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -550,6 +551,56 @@ pub struct GroupChatMessage {
   pub pending_approval: Option<DirectApprovalRequest>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub remote_id: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub reply_to: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub reply_to_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedMemoryEntry {
+  pub id: String,
+  pub text: String,
+  #[serde(default)]
+  pub source: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub author: Option<String>,
+  #[serde(default)]
+  pub created_at_ms: u64,
+  #[serde(default)]
+  pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceTaskComment {
+  pub id: String,
+  pub author: String,
+  pub text: String,
+  #[serde(default)]
+  pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceTask {
+  pub id: String,
+  pub title: String,
+  #[serde(default)]
+  pub description: String,
+  #[serde(default)]
+  pub status: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub assignee: Option<AccountKey>,
+  #[serde(default)]
+  pub assignee_name: String,
+  #[serde(default)]
+  pub created_at_ms: u64,
+  #[serde(default)]
+  pub updated_at_ms: u64,
+  #[serde(default)]
+  pub comments: Vec<WorkspaceTaskComment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -575,6 +626,10 @@ pub struct GroupChatRecord {
   pub max_relay_hops: u8,
   #[serde(default)]
   pub thread_bindings: Vec<GroupThreadBinding>,
+  #[serde(default)]
+  pub shared_memory: Vec<SharedMemoryEntry>,
+  #[serde(default)]
+  pub workspace_tasks: Vec<WorkspaceTask>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1564,6 +1619,20 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
           } else {
             status
           };
+          let reply_to = msg_obj
+            .get("replyTo")
+            .or_else(|| msg_obj.get("reply_to"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+          let reply_to_name = msg_obj
+            .get("replyToName")
+            .or_else(|| msg_obj.get("reply_to_name"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
           messages.push(GroupChatMessage {
             id: msg_id,
             role,
@@ -1580,6 +1649,8 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
             media: Vec::new(),
             pending_approval,
             remote_id: None,
+            reply_to,
+            reply_to_name,
           });
         }
       }
@@ -1768,6 +1839,17 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
         }
       }
 
+      let shared_memory = item_obj
+        .get("sharedMemory")
+        .or_else(|| item_obj.get("shared_memory"))
+        .and_then(|v| serde_json::from_value::<Vec<SharedMemoryEntry>>(v.clone()).ok())
+        .unwrap_or_default();
+      let workspace_tasks = item_obj
+        .get("workspaceTasks")
+        .or_else(|| item_obj.get("workspace_tasks"))
+        .and_then(|v| serde_json::from_value::<Vec<WorkspaceTask>>(v.clone()).ok())
+        .unwrap_or_default();
+
       group_chats.push(GroupChatRecord {
         id,
         name,
@@ -1780,6 +1862,8 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
         workflow_mode,
         max_relay_hops,
         thread_bindings,
+        shared_memory,
+        workspace_tasks,
       });
     }
   }

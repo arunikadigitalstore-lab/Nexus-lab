@@ -1051,4 +1051,9 @@ export const indonesian = {
   "待登录账号": "Akun belum masuk",
   "账号 ": "Akun ",
   "叠号": "Nexus Lab",
+  "讨论": "Diskusi",
+  "工作区": "Workspace",
+  "账号与 API": "Akun & API",
+  "停止讨论": "Hentikan diskusi",
+  "回复 @{0}": "membalas @{0}",
 } as const;

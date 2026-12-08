@@ -19,7 +19,7 @@ use crate::storage::{
   CueDirectChatRecord, CustomProviderRecord, DirectApprovalRequest, DirectChatTopic,
   ExternalAgentKind, ExternalAgentRecord, GroupChatRecord, GroupMediaAttachment, GroupMemberRole,
   GroupReplyStatus, GroupSharedSkill, GroupWorkflowMode, PromptTemplate, ProxyPool, QuotaDetail,
-  SubscriptionNode,
+  SharedMemoryEntry, SubscriptionNode, WorkspaceTask, WorkspaceTaskComment,
 };
 use serde::Serialize;
 #[cfg(desktop)]
@@ -4604,6 +4604,7 @@ struct InnerState {
   global_shortcut_active: bool,
   global_shortcut_error: Option<String>,
   active_group_id: Option<String>,
+  discussion_generations: HashMap<String, u64>,
   lan_sync_cancel: Option<tokio::sync::oneshot::Sender<()>>,
   active_relay_drop: Option<crate::sync_bundle::ActiveRelayDrop>,
   pending_open_urls: HashMap<AccountKey, String>,
@@ -5099,6 +5100,7 @@ impl SessionManager {
         global_shortcut_active: false,
         global_shortcut_error: None,
         active_group_id: None,
+        discussion_generations: HashMap::new(),
         lan_sync_cancel: None,
         active_relay_drop: None,
         pending_open_urls: HashMap::new(),
@@ -9523,6 +9525,8 @@ impl SessionManager {
             media,
             pending_approval: None,
             remote_id: Some(m.id),
+            reply_to: None,
+            reply_to_name: None,
           });
           dirty = true;
         }
@@ -11910,6 +11914,8 @@ impl SessionManager {
         media: user_media,
         pending_approval: None,
         remote_id: None,
+        reply_to: None,
+        reply_to_name: None,
       };
       let assistant_id = Uuid::new_v4().hyphenated().to_string();
       let assistant_msg = GroupChatMessage {
@@ -11928,6 +11934,8 @@ impl SessionManager {
         media: Vec::new(),
         pending_approval: None,
         remote_id: None,
+        reply_to: None,
+        reply_to_name: None,
       };
 
       let pos = locked
@@ -20741,9 +20749,11 @@ impl SessionManager {
         shared_context: String::new(),
         shared_skills: Vec::new(),
         member_roles: Vec::new(),
-        workflow_mode: GroupWorkflowMode::Parallel,
+        workflow_mode: GroupWorkflowMode::Discussion,
         max_relay_hops: 2,
         thread_bindings: Vec::new(),
+        shared_memory: Vec::new(),
+        workspace_tasks: Vec::new(),
       };
       let new_id = record.id.clone();
       locked.store.group_chats.push(record);
@@ -21236,6 +21246,15 @@ impl SessionManager {
     group_id: String,
   ) -> Result<ManagerSnapshot, String> {
     let mut locked = self.inner.lock().await;
+    let next_gen = locked
+      .discussion_generations
+      .get(&group_id)
+      .copied()
+      .unwrap_or(0)
+      .saturating_add(1);
+    locked
+      .discussion_generations
+      .insert(group_id.clone(), next_gen);
     let idx = locked
       .store
       .group_chats
@@ -21260,6 +21279,15 @@ impl SessionManager {
     keep_shared_context: bool,
   ) -> Result<ManagerSnapshot, String> {
     let mut locked = self.inner.lock().await;
+    let next_gen = locked
+      .discussion_generations
+      .get(&group_id)
+      .copied()
+      .unwrap_or(0)
+      .saturating_add(1);
+    locked
+      .discussion_generations
+      .insert(group_id.clone(), next_gen);
     let idx = locked
       .store
       .group_chats
@@ -21601,6 +21629,311 @@ impl SessionManager {
     Ok(combined)
   }
 
+  pub async fn stop_group_discussion(
+    &self,
+    app: &AppHandle,
+    group_id: String,
+  ) -> Result<ManagerSnapshot, String> {
+    let snap = {
+      let mut locked = self.inner.lock().await;
+      let next_gen = locked
+        .discussion_generations
+        .get(&group_id)
+        .copied()
+        .unwrap_or(0)
+        .saturating_add(1);
+      locked
+        .discussion_generations
+        .insert(group_id.clone(), next_gen);
+      let g_idx = locked
+        .store
+        .group_chats
+        .iter()
+        .position(|g| g.id == group_id)
+        .ok_or_else(|| "未找到对应的群聊".to_string())?;
+      for msg in &mut locked.store.group_chats[g_idx].messages {
+        if msg.status == GroupReplyStatus::Queued {
+          msg.status = GroupReplyStatus::Error;
+          msg.error = Some("Diskusi dihentikan oleh Pemilik".to_string());
+        }
+      }
+      save_store_atomic(&locked.store_path, &locked.store)?;
+      self.mark_store_dirty();
+      Self::snapshot_from_locked(&locked)
+    };
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
+  fn validate_shared_memory_text(raw: &str) -> Result<String, String> {
+    let clean: String = raw.trim().chars().take(500).collect();
+    if clean.is_empty() {
+      return Err("Isi memori tidak boleh kosong".to_string());
+    }
+    let lower = clean.to_lowercase();
+    for pat in [
+      "sk-",
+      "bearer ",
+      "password",
+      "passwd",
+      "cookie:",
+      "api_key",
+      "apikey",
+      "secret_key",
+      "refresh_token",
+      "access_token",
+    ] {
+      if lower.contains(pat) {
+        return Err("Memori bersama tidak boleh berisi token, cookie, kata sandi, atau kunci API".to_string());
+      }
+    }
+    Ok(clean)
+  }
+
+  pub async fn shared_memory_add(
+    &self,
+    app: &AppHandle,
+    group_id: String,
+    text: String,
+    source: Option<String>,
+    author: Option<String>,
+    tags: Option<Vec<String>>,
+  ) -> Result<ManagerSnapshot, String> {
+    let clean_text = Self::validate_shared_memory_text(&text)?;
+    let clean_source = source
+      .as_deref()
+      .map(str::trim)
+      .filter(|s| !s.is_empty())
+      .unwrap_or("pemilik")
+      .chars()
+      .take(40)
+      .collect::<String>();
+    let clean_author = author
+      .as_deref()
+      .map(str::trim)
+      .filter(|s| !s.is_empty())
+      .map(|s| s.chars().take(48).collect::<String>());
+    let clean_tags: Vec<String> = tags
+      .unwrap_or_default()
+      .into_iter()
+      .map(|t| t.trim().chars().take(24).collect::<String>())
+      .filter(|t| !t.is_empty())
+      .take(6)
+      .collect();
+
+    let snap = {
+      let mut locked = self.inner.lock().await;
+      let g_idx = locked
+        .store
+        .group_chats
+        .iter()
+        .position(|g| g.id == group_id)
+        .ok_or_else(|| "Grup tidak ditemukan".to_string())?;
+      let entry = SharedMemoryEntry {
+        id: Uuid::new_v4().hyphenated().to_string(),
+        text: clean_text,
+        source: clean_source,
+        author: clean_author,
+        created_at_ms: now_ms(),
+        tags: clean_tags,
+      };
+      let mem = &mut locked.store.group_chats[g_idx].shared_memory;
+      mem.push(entry);
+      if mem.len() > 200 {
+        let excess = mem.len() - 200;
+        mem.drain(..excess);
+      }
+      save_store_atomic(&locked.store_path, &locked.store)?;
+      self.mark_store_dirty();
+      Self::snapshot_from_locked(&locked)
+    };
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
+  pub async fn shared_memory_delete(
+    &self,
+    app: &AppHandle,
+    group_id: String,
+    entry_id: String,
+  ) -> Result<ManagerSnapshot, String> {
+    let snap = {
+      let mut locked = self.inner.lock().await;
+      let g_idx = locked
+        .store
+        .group_chats
+        .iter()
+        .position(|g| g.id == group_id)
+        .ok_or_else(|| "Grup tidak ditemukan".to_string())?;
+      locked.store.group_chats[g_idx]
+        .shared_memory
+        .retain(|e| e.id != entry_id);
+      save_store_atomic(&locked.store_path, &locked.store)?;
+      self.mark_store_dirty();
+      Self::snapshot_from_locked(&locked)
+    };
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
+  pub async fn workspace_task_upsert(
+    &self,
+    app: &AppHandle,
+    group_id: String,
+    task_id: Option<String>,
+    title: String,
+    description: String,
+    status: String,
+    assignee: Option<AccountKey>,
+  ) -> Result<ManagerSnapshot, String> {
+    let clean_title: String = title.trim().chars().take(160).collect();
+    if clean_title.is_empty() {
+      return Err("Judul tugas tidak boleh kosong".to_string());
+    }
+    let clean_desc: String = description.trim().chars().take(2000).collect();
+    let norm_status = match status.trim().to_lowercase().as_str() {
+      "in_progress" | "dikerjakan" => "in_progress".to_string(),
+      "review" | "tinjauan" | "qc" => "review".to_string(),
+      "done" | "selesai" => "done".to_string(),
+      _ => "todo".to_string(),
+    };
+
+    let snap = {
+      let mut locked = self.inner.lock().await;
+      let norm_assignee = assignee.and_then(|k| {
+        normalize_uuid(&k.uuid).map(|uuid| AccountKey {
+          provider_id: k.provider_id,
+          uuid,
+        })
+      });
+      let assignee_name = norm_assignee
+        .as_ref()
+        .and_then(|k| Self::resolve_member_alias_locked(&locked, k))
+        .unwrap_or_default();
+
+      let g_idx = locked
+        .store
+        .group_chats
+        .iter()
+        .position(|g| g.id == group_id)
+        .ok_or_else(|| "Grup tidak ditemukan".to_string())?;
+      let ts = now_ms();
+      let tasks = &mut locked.store.group_chats[g_idx].workspace_tasks;
+      if let Some(tid) = task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(existing) = tasks.iter_mut().find(|t| t.id == tid) {
+          existing.title = clean_title;
+          existing.description = clean_desc;
+          existing.status = norm_status;
+          existing.assignee = norm_assignee;
+          existing.assignee_name = assignee_name;
+          existing.updated_at_ms = ts;
+        } else {
+          return Err("Tugas tidak ditemukan".to_string());
+        }
+      } else {
+        tasks.push(WorkspaceTask {
+          id: Uuid::new_v4().hyphenated().to_string(),
+          title: clean_title,
+          description: clean_desc,
+          status: norm_status,
+          assignee: norm_assignee,
+          assignee_name,
+          created_at_ms: ts,
+          updated_at_ms: ts,
+          comments: Vec::new(),
+        });
+        if tasks.len() > 200 {
+          let excess = tasks.len() - 200;
+          tasks.drain(..excess);
+        }
+      }
+      save_store_atomic(&locked.store_path, &locked.store)?;
+      self.mark_store_dirty();
+      Self::snapshot_from_locked(&locked)
+    };
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
+  pub async fn workspace_task_delete(
+    &self,
+    app: &AppHandle,
+    group_id: String,
+    task_id: String,
+  ) -> Result<ManagerSnapshot, String> {
+    let snap = {
+      let mut locked = self.inner.lock().await;
+      let g_idx = locked
+        .store
+        .group_chats
+        .iter()
+        .position(|g| g.id == group_id)
+        .ok_or_else(|| "Grup tidak ditemukan".to_string())?;
+      locked.store.group_chats[g_idx]
+        .workspace_tasks
+        .retain(|t| t.id != task_id);
+      save_store_atomic(&locked.store_path, &locked.store)?;
+      self.mark_store_dirty();
+      Self::snapshot_from_locked(&locked)
+    };
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
+  pub async fn workspace_task_add_comment(
+    &self,
+    app: &AppHandle,
+    group_id: String,
+    task_id: String,
+    author: String,
+    text: String,
+  ) -> Result<ManagerSnapshot, String> {
+    let clean_text: String = text.trim().chars().take(1000).collect();
+    if clean_text.is_empty() {
+      return Err("Komentar tidak boleh kosong".to_string());
+    }
+    let clean_author = {
+      let t = author.trim();
+      if t.is_empty() {
+        "Pemilik".to_string()
+      } else {
+        t.chars().take(48).collect()
+      }
+    };
+
+    let snap = {
+      let mut locked = self.inner.lock().await;
+      let g_idx = locked
+        .store
+        .group_chats
+        .iter()
+        .position(|g| g.id == group_id)
+        .ok_or_else(|| "Grup tidak ditemukan".to_string())?;
+      let task = locked.store.group_chats[g_idx]
+        .workspace_tasks
+        .iter_mut()
+        .find(|t| t.id == task_id)
+        .ok_or_else(|| "Tugas tidak ditemukan".to_string())?;
+      let ts = now_ms();
+      task.comments.push(WorkspaceTaskComment {
+        id: Uuid::new_v4().hyphenated().to_string(),
+        author: clean_author,
+        text: clean_text,
+        created_at_ms: ts,
+      });
+      if task.comments.len() > 100 {
+        let excess = task.comments.len() - 100;
+        task.comments.drain(..excess);
+      }
+      task.updated_at_ms = ts;
+      save_store_atomic(&locked.store_path, &locked.store)?;
+      self.mark_store_dirty();
+      Self::snapshot_from_locked(&locked)
+    };
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
   pub async fn send_group_message(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -21616,8 +21949,12 @@ impl SessionManager {
       if trimmed.chars().count() > 4000 {
         return Err("单条群聊消息不能超过 4000 字".to_string());
       }
+      let lower_cmd = trimmed.to_lowercase();
+      if lower_cmd == "hentikan diskusi" || lower_cmd.starts_with("hentikan diskusi ") {
+        return self.stop_group_discussion(app, group_id).await;
+      }
 
-      let (snap, user_msg_id, workflow_mode, dispatch_jobs) = {
+      let (snap, user_msg_id, workflow_mode, dispatch_jobs, discussion_meta) = {
         let mut locked = self.inner.lock().await;
         if !locked.conflicts.is_empty() {
           return Err("存在 UUID 归属冲突，请先处理冲突后再发消息".to_string());
@@ -21634,6 +21971,11 @@ impl SessionManager {
           return Err("没有可接收消息的可用成员（请检查成员登录或配置状态）".to_string());
         }
 
+        let (_, mentioned_keys) = Self::parse_at_mentions(&trimmed, &eligible_members);
+        let user_explicit_target = !mentioned_keys.is_empty()
+          || target_members.as_ref().is_some_and(|v| !v.is_empty())
+          || auto_channels.as_ref().is_some_and(|v| !v.is_empty());
+
         let ts = now_ms();
         let target_accounts = Self::resolve_group_dispatch_targets_locked(
           &mut locked,
@@ -21645,10 +21987,18 @@ impl SessionManager {
           ts,
         )?;
 
+        if locked.store.group_chats[g_idx].workflow_mode == GroupWorkflowMode::Parallel {
+          locked.store.group_chats[g_idx].workflow_mode = GroupWorkflowMode::Discussion;
+        }
         let workflow_mode = locked.store.group_chats[g_idx].workflow_mode;
         let user_id = Uuid::new_v4().hyphenated().to_string();
-        let target_keys: Vec<AccountKey> =
-          target_accounts.iter().map(|(k, _, _)| k.clone()).collect();
+        let target_keys: Vec<AccountKey> = if workflow_mode == GroupWorkflowMode::Discussion
+          && !user_explicit_target
+        {
+          Vec::new()
+        } else {
+          target_accounts.iter().map(|(k, _, _)| k.clone()).collect()
+        };
         locked.store.group_chats[g_idx].messages.push(GroupChatMessage {
           id: user_id.clone(),
           role: "user".to_string(),
@@ -21665,59 +22015,165 @@ impl SessionManager {
           media: Vec::new(),
           pending_approval: None,
           remote_id: None,
+          reply_to: None,
+          reply_to_name: None,
         });
 
-        let total_targets = target_accounts.len();
-        let mut jobs = Vec::with_capacity(total_targets);
-        for (offset, (member_key, alias, auto_ch)) in target_accounts.into_iter().enumerate() {
-          let stage_label = if workflow_mode == GroupWorkflowMode::Review && total_targets >= 2 {
-            if offset == 0 {
-              Some("Draf awal".to_string())
-            } else if offset + 1 == total_targets && total_targets >= 3 {
-              Some("Draf final".to_string())
-            } else {
-              Some("Tinjauan silang".to_string())
-            }
+        if workflow_mode == GroupWorkflowMode::Discussion {
+          let next_gen = locked
+            .discussion_generations
+            .get(&group_id)
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(1);
+          locked
+            .discussion_generations
+            .insert(group_id.clone(), next_gen);
+
+          let leader_key = locked.store.group_chats[g_idx]
+            .member_roles
+            .iter()
+            .find(|mr| {
+              let r = mr.role.to_lowercase();
+              r.contains("pemimpin") || r.contains("koordinator") || r.contains("leader")
+            })
+            .map(|mr| mr.member.clone());
+
+          let (first_tuple, extra_initial) = if user_explicit_target {
+            let mut iter = target_accounts.into_iter();
+            let first = iter.next().unwrap();
+            let rest: Vec<(AccountKey, String, Option<ProviderId>)> = iter
+              .map(|(k, _, ch)| (k, String::new(), ch))
+              .collect();
+            (first, rest)
           } else {
-            None
+            let first = leader_key
+              .as_ref()
+              .and_then(|lk| target_accounts.iter().find(|(k, _, _)| k == lk).cloned())
+              .unwrap_or_else(|| target_accounts[0].clone());
+            (first, Vec::new())
           };
+
+          let (first_key, first_alias, first_ch) = first_tuple;
           let reply_msg_id = Uuid::new_v4().hyphenated().to_string();
           locked.store.group_chats[g_idx].messages.push(GroupChatMessage {
             id: reply_msg_id.clone(),
             role: "assistant".to_string(),
-            sender: Some(member_key.clone()),
-            sender_name: alias,
+            sender: Some(first_key.clone()),
+            sender_name: first_alias,
             content: String::new(),
-            created_at_ms: ts + (offset as u64) + 1,
+            created_at_ms: ts + 1,
             status: GroupReplyStatus::Queued,
             targets: Vec::new(),
             error: None,
-            stage_label: stage_label.clone(),
+            stage_label: None,
             hop_depth: 0,
-            auto_routed_channel: auto_ch.as_ref().map(|p| p.as_str().to_string()),
+            auto_routed_channel: first_ch.as_ref().map(|p| p.as_str().to_string()),
             media: Vec::new(),
             pending_approval: None,
             remote_id: None,
+            reply_to: Some(user_id.clone()),
+            reply_to_name: Some("Pemilik".to_string()),
           });
-          jobs.push((offset, member_key, reply_msg_id, stage_label, auto_ch));
-        }
 
-        let msgs = &mut locked.store.group_chats[g_idx].messages;
-        if msgs.len() > 120 {
-          let excess = msgs.len() - 120;
-          msgs.drain(..excess);
-        }
+          let msgs = &mut locked.store.group_chats[g_idx].messages;
+          if msgs.len() > 120 {
+            let excess = msgs.len() - 120;
+            msgs.drain(..excess);
+          }
 
-        save_store_atomic(&locked.store_path, &locked.store)?;
-        (
-          Self::snapshot_from_locked(&locked),
-          user_id,
-          workflow_mode,
-          jobs,
-        )
+          save_store_atomic(&locked.store_path, &locked.store)?;
+          (
+            Self::snapshot_from_locked(&locked),
+            user_id,
+            workflow_mode,
+            Vec::new(),
+            Some((
+              (first_key, reply_msg_id, first_ch),
+              extra_initial,
+              user_explicit_target,
+              next_gen,
+            )),
+          )
+        } else {
+          let total_targets = target_accounts.len();
+          let mut jobs = Vec::with_capacity(total_targets);
+          for (offset, (member_key, alias, auto_ch)) in target_accounts.into_iter().enumerate() {
+            let stage_label = if workflow_mode == GroupWorkflowMode::Review && total_targets >= 2 {
+              if offset == 0 {
+                Some("Draf awal".to_string())
+              } else if offset + 1 == total_targets && total_targets >= 3 {
+                Some("Draf final".to_string())
+              } else {
+                Some("Tinjauan silang".to_string())
+              }
+            } else {
+              None
+            };
+            let reply_msg_id = Uuid::new_v4().hyphenated().to_string();
+            locked.store.group_chats[g_idx].messages.push(GroupChatMessage {
+              id: reply_msg_id.clone(),
+              role: "assistant".to_string(),
+              sender: Some(member_key.clone()),
+              sender_name: alias,
+              content: String::new(),
+              created_at_ms: ts + (offset as u64) + 1,
+              status: GroupReplyStatus::Queued,
+              targets: Vec::new(),
+              error: None,
+              stage_label: stage_label.clone(),
+              hop_depth: 0,
+              auto_routed_channel: auto_ch.as_ref().map(|p| p.as_str().to_string()),
+              media: Vec::new(),
+              pending_approval: None,
+              remote_id: None,
+              reply_to: None,
+              reply_to_name: None,
+            });
+            jobs.push((offset, member_key, reply_msg_id, stage_label, auto_ch));
+          }
+
+          let msgs = &mut locked.store.group_chats[g_idx].messages;
+          if msgs.len() > 120 {
+            let excess = msgs.len() - 120;
+            msgs.drain(..excess);
+          }
+
+          save_store_atomic(&locked.store_path, &locked.store)?;
+          (
+            Self::snapshot_from_locked(&locked),
+            user_id,
+            workflow_mode,
+            jobs,
+            None,
+          )
+        }
       };
 
       self.emit_snapshot(app, &snap);
+
+      if let Some((first_job, extra_initial, user_explicit_target, run_gen)) = discussion_meta {
+        let mgr = Arc::clone(self);
+        let app_handle = app.clone();
+        let gid = group_id.clone();
+        let uid = user_msg_id.clone();
+        let raw_content = trimmed.clone();
+        tauri::async_runtime::spawn(async move {
+          mgr
+            .run_group_discussion_loop(
+              app_handle,
+              gid,
+              uid,
+              raw_content,
+              first_job,
+              extra_initial,
+              user_explicit_target,
+              run_gen,
+            )
+            .await;
+        });
+        return Ok(snap);
+      }
 
       match workflow_mode {
         GroupWorkflowMode::Review if dispatch_jobs.len() >= 2 => {
@@ -22963,39 +23419,85 @@ impl SessionManager {
         cutoff = cutoff.min(user_pos);
       }
     }
-    let history_lines = group.messages[..cutoff]
-      .iter()
-      .rev()
-      .filter(|m| m.id != user_msg_id && m.status == GroupReplyStatus::Done && !m.content.trim().is_empty())
-      .filter_map(|m| {
+    let is_discussion = group.workflow_mode == GroupWorkflowMode::Discussion;
+    let discussion_transcript = if is_discussion {
+      let mut entries: Vec<String> = Vec::new();
+      for m in &group.messages[..cutoff] {
+        if m.status != GroupReplyStatus::Done || m.content.trim().is_empty() {
+          continue;
+        }
         if m.role == "user" {
-          let q = Self::strip_routing_mentions(&m.content, &member_pairs);
-          let snip: String = q.trim().chars().take(200).collect();
-          if snip.is_empty() {
-            None
-          } else {
-            Some(format!("- 提问: {snip}"))
-          }
+          entries.push(format!("- Pemilik: {}", m.content.trim()));
         } else {
-          let snip = Self::sanitize_history_assistant_text(&m.content)?;
-          let raw_speaker = m
+          let speaker = m
             .sender
             .as_ref()
             .and_then(|sk| Self::resolve_member_alias_locked(&locked, sk))
             .unwrap_or_else(|| m.sender_name.clone());
-          let label = if is_hark || raw_speaker.contains('@') {
-            "已知参考".to_string()
-          } else {
-            format!("参考（{raw_speaker}）")
-          };
-          Some(format!("- {label}: {snip}"))
+          let reply_tag = m
+            .reply_to_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|r| format!(" (membalas @{r})"))
+            .unwrap_or_default();
+          entries.push(format!("- {speaker}{reply_tag}: {}", m.content.trim()));
         }
-      })
-      .take(6)
-      .collect::<Vec<_>>()
-      .into_iter()
-      .rev()
-      .collect::<Vec<_>>();
+      }
+      // Keep newest turns intact if total transcript exceeds 18,000 chars
+      let mut total_chars = 0usize;
+      let mut kept_rev: Vec<String> = Vec::new();
+      for item in entries.into_iter().rev() {
+        let len = item.chars().count();
+        if total_chars + len > 18_000 && !kept_rev.is_empty() {
+          break;
+        }
+        total_chars += len;
+        kept_rev.push(item);
+      }
+      kept_rev.reverse();
+      kept_rev
+    } else {
+      Vec::new()
+    };
+
+    let history_lines = if is_discussion {
+      Vec::new()
+    } else {
+      group.messages[..cutoff]
+        .iter()
+        .rev()
+        .filter(|m| m.id != user_msg_id && m.status == GroupReplyStatus::Done && !m.content.trim().is_empty())
+        .filter_map(|m| {
+          if m.role == "user" {
+            let q = Self::strip_routing_mentions(&m.content, &member_pairs);
+            let snip: String = q.trim().chars().take(200).collect();
+            if snip.is_empty() {
+              None
+            } else {
+              Some(format!("- 提问: {snip}"))
+            }
+          } else {
+            let snip = Self::sanitize_history_assistant_text(&m.content)?;
+            let raw_speaker = m
+              .sender
+              .as_ref()
+              .and_then(|sk| Self::resolve_member_alias_locked(&locked, sk))
+              .unwrap_or_else(|| m.sender_name.clone());
+            let label = if is_hark || raw_speaker.contains('@') {
+              "已知参考".to_string()
+            } else {
+              format!("参考（{raw_speaker}）")
+            };
+            Some(format!("- {label}: {snip}"))
+          }
+        })
+        .take(6)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+    };
 
     let is_a2a_active =
       !is_hark && group.workflow_mode == GroupWorkflowMode::A2aRelay && hop_depth < group.max_relay_hops;
@@ -23003,9 +23505,11 @@ impl SessionManager {
     let mut sys_sections: Vec<String> = Vec::new();
     if needs_full_sync {
       if let Some(role) = my_role {
-        sys_sections.push(format!(
-          "[回答视角偏好]\n请重点从「{role}」视角进行分析与解答。"
-        ));
+        if is_discussion {
+          sys_sections.push(format!("[Peran Anggota]\nFokuskan jawabanmu dari peran: {role}"));
+        } else {
+          sys_sections.push(format!("[回答视角偏好]\n请重点从「{role}」视角进行分析与解答。"));
+        }
       }
       if let Some(ref cue_rp) = cue_agent_role_prompt {
         sys_sections.push(format!("[角色设定]\n{cue_rp}"));
@@ -23016,12 +23520,20 @@ impl SessionManager {
         } else {
           Self::sanitize_shared_context_for_prompt(&group.shared_context)
         };
-        sys_sections.push(format!("[背景资料]\n{ctx_snip}"));
+        if is_discussion {
+          sys_sections.push(format!("[Konteks Grup]\n{ctx_snip}"));
+        } else {
+          sys_sections.push(format!("[背景资料]\n{ctx_snip}"));
+        }
       }
       if !enabled_skills.is_empty() {
         let skill_lines = format_skill_lines(4000);
         if !skill_lines.is_empty() {
-          sys_sections.push(format!("[输出规范]\n{}", skill_lines.join("\n")));
+          if is_discussion {
+            sys_sections.push(format!("[Aturan Output]\n{}", skill_lines.join("\n")));
+          } else {
+            sys_sections.push(format!("[输出规范]\n{}", skill_lines.join("\n")));
+          }
         }
       }
     } else if has_shared_ctx || !enabled_skills.is_empty() || my_role.is_some() {
@@ -23029,11 +23541,100 @@ impl SessionManager {
     }
 
     if let Some(stage_inst) = stage_clean {
-      sys_sections.push(format!("[阶段要求]\n{stage_inst}"));
+      if is_discussion {
+        sys_sections.push(format!("[Instruksi Tahap]\n{stage_inst}"));
+      } else {
+        sys_sections.push(format!("[阶段要求]\n{stage_inst}"));
+      }
     }
 
     let mut user_sections: Vec<String> = Vec::new();
-    if !history_lines.is_empty() {
+    if is_discussion {
+      if !group.shared_memory.is_empty() {
+        let mut mem_lines: Vec<String> = Vec::new();
+        let mut mem_chars = 0usize;
+        for entry in group.shared_memory.iter().rev() {
+          let line = format!("- [{}] {}", entry.source, entry.text.trim());
+          let c = line.chars().count();
+          if mem_chars + c > 1500 && !mem_lines.is_empty() {
+            break;
+          }
+          mem_chars += c;
+          mem_lines.push(line);
+        }
+        mem_lines.reverse();
+        if !mem_lines.is_empty() {
+          user_sections.push(format!("[Memori Bersama Grup]\n{}", mem_lines.join("\n")));
+        }
+      }
+
+      let active_tasks: Vec<&WorkspaceTask> = group
+        .workspace_tasks
+        .iter()
+        .filter(|t| t.status != "done")
+        .collect();
+      if !active_tasks.is_empty() {
+        let mut task_lines: Vec<String> = Vec::new();
+        let mut task_chars = 0usize;
+        for t in active_tasks.iter().rev() {
+          let who = if t.assignee_name.trim().is_empty() {
+            "belum ditugaskan"
+          } else {
+            t.assignee_name.trim()
+          };
+          let mut line = format!("- [{} | PIC: {}] {}", t.status, who, t.title.trim());
+          if !t.description.trim().is_empty() {
+            let desc: String = t.description.trim().chars().take(180).collect();
+            line.push_str(&format!(" — {desc}"));
+          }
+          if !t.comments.is_empty() {
+            let recent_comments: Vec<String> = t
+              .comments
+              .iter()
+              .rev()
+              .take(2)
+              .rev()
+              .map(|cm| format!("{}: {}", cm.author, cm.text.trim()))
+              .collect();
+            line.push_str(&format!(" (Komentar: {})", recent_comments.join(" | ")));
+          }
+          let c = line.chars().count();
+          if task_chars + c > 1500 && !task_lines.is_empty() {
+            break;
+          }
+          task_chars += c;
+          task_lines.push(line);
+        }
+        task_lines.reverse();
+        if !task_lines.is_empty() {
+          user_sections.push(format!("[Tugas Workspace Aktif]\n{}", task_lines.join("\n")));
+        }
+      }
+
+      if !discussion_transcript.is_empty() {
+        user_sections.push(format!(
+          "[Transkrip Diskusi Grup]\n{}",
+          discussion_transcript.join("\n")
+        ));
+      }
+
+      let other_names = group
+        .members
+        .iter()
+        .filter(|m| *m != member_key)
+        .filter_map(|m| Self::resolve_member_alias_locked(&locked, m))
+        .map(|a| format!("@{a}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+      let peer_hint = if other_names.is_empty() {
+        String::new()
+      } else {
+        format!(" Anggota lain di grup: {other_names}. Jika butuh tanggapan langsung dari anggota tertentu, sebutkan @Nama di akhir jawaban; jika diskusi sudah cukup, jangan men-tag siapa pun.")
+      };
+      user_sections.push(format!(
+        "[Aturan Diskusi]\nIni adalah diskusi grup tim AI Nexus Lab. Sampaikan pendapatmu sendiri secara jujur dalam Bahasa Indonesia (jangan sekadar mengiyakan anggota lain; jika tidak setuju sebut alasannya, jika setuju sebut alasannya).{peer_hint}"
+      ));
+    } else if !history_lines.is_empty() {
       user_sections.push(format!("[上文纪要]\n{}", history_lines.join("\n")));
     }
 
@@ -23061,10 +23662,17 @@ impl SessionManager {
       ));
     }
 
-    user_sections.push(format!(
-      "[当前问题]\n{}\n（请直接回答「当前问题」，不要复述上方方括号标题）",
-      clean_question
-    ));
+    if is_discussion {
+      user_sections.push(format!(
+        "[Pesan/Giliran Saat Ini]\n{}\n(Jawab langsung pesan ini berdasarkan transkrip di atas, tanpa mengulang judul kurung siku.)",
+        clean_question
+      ));
+    } else {
+      user_sections.push(format!(
+        "[当前问题]\n{}\n（请直接回答「当前问题」，不要复述上方方括号标题）",
+        clean_question
+      ));
+    }
 
     let system_section = sys_sections.join("\n\n");
     let user_section = user_sections.join("\n\n");
@@ -24910,6 +25518,8 @@ impl SessionManager {
           media: Vec::new(),
           pending_approval: None,
           remote_id: None,
+          reply_to: None,
+          reply_to_name: None,
         });
         spawned.push((target_key, reply_msg_id, relay_prompt.clone(), next_visited.clone()));
       }
@@ -24920,7 +25530,7 @@ impl SessionManager {
       Some((snap, spawned, next_hop))
     };
 
-    if let Some((snap, spawned, next_hop)) = next_hops {
+      if let Some((snap, spawned, next_hop)) = next_hops {
       self.emit_snapshot(&app, &snap);
       for (target_key, new_msg_id, relay_prompt, next_visited) in spawned {
         let mgr = Arc::clone(&self);
@@ -24940,6 +25550,229 @@ impl SessionManager {
       }
     }
     })
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  async fn run_group_discussion_loop(
+    self: Arc<Self>,
+    app: AppHandle,
+    group_id: String,
+    user_msg_id: String,
+    raw_user_content: String,
+    first_job: (AccountKey, String, Option<ProviderId>),
+    extra_initial: Vec<(AccountKey, String, Option<ProviderId>)>,
+    user_explicit_target: bool,
+    run_gen: u64,
+  ) {
+    const MAX_ROUNDS: usize = 3;
+    let mut extra_queue: std::collections::VecDeque<(AccountKey, String, Option<ProviderId>)> =
+      extra_initial.into_iter().collect();
+    let mut spoken_keys: Vec<AccountKey> = Vec::new();
+    let mut prev_normalized_reply: Option<String> = None;
+    let mut round: usize = 0;
+
+    let mut current_key = first_job.0;
+    let mut current_msg_id = first_job.1;
+    let mut current_auto_ch = first_job.2;
+    let mut current_prompt = raw_user_content.clone();
+    let mut current_stage: Option<String> = None;
+
+    loop {
+      {
+        let locked = self.inner.lock().await;
+        if locked.discussion_generations.get(&group_id).copied() != Some(run_gen) {
+          break;
+        }
+      }
+
+      let turn_res = self
+        .run_group_member_turn_with_failover(
+          &app,
+          &group_id,
+          &current_key,
+          &current_msg_id,
+          &user_msg_id,
+          &current_prompt,
+          current_stage.as_deref(),
+          None,
+          None,
+          round.min(u8::MAX as usize) as u8,
+          current_auto_ch.as_ref(),
+        )
+        .await;
+
+      {
+        let locked = self.inner.lock().await;
+        if locked.discussion_generations.get(&group_id).copied() != Some(run_gen) {
+          break;
+        }
+      }
+
+      let Some((actual_key, reply_text)) = turn_res else {
+        break;
+      };
+      if reply_text.trim().is_empty() {
+        break;
+      }
+
+      if !spoken_keys.contains(&actual_key) {
+        spoken_keys.push(actual_key.clone());
+      }
+
+      let normalized = reply_text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+      if prev_normalized_reply.as_deref() == Some(normalized.as_str()) {
+        break;
+      }
+      prev_normalized_reply = Some(normalized);
+
+      let next_step = {
+        let mut locked = self.inner.lock().await;
+        if locked.discussion_generations.get(&group_id).copied() != Some(run_gen) {
+          None
+        } else if let Some(g_idx) = locked
+          .store
+          .group_chats
+          .iter()
+          .position(|g| g.id == group_id)
+        {
+          let eligible_members = Self::collect_group_eligible_members_locked(&locked, g_idx);
+          let speaker_alias = Self::resolve_member_alias_locked(&locked, &actual_key)
+            .unwrap_or_else(|| actual_key.uuid.chars().take(6).collect());
+
+          let leader_key = locked.store.group_chats[g_idx]
+            .member_roles
+            .iter()
+            .find(|mr| {
+              let r = mr.role.to_lowercase();
+              r.contains("pemimpin") || r.contains("koordinator") || r.contains("leader")
+            })
+            .map(|mr| mr.member.clone())
+            .filter(|lk| eligible_members.iter().any(|(ek, _)| ek == lk));
+
+          let mut picked: Option<(AccountKey, Option<ProviderId>, Option<String>, String)> = None;
+          while let Some((ek, _, ech)) = extra_queue.pop_front() {
+            if ek != actual_key && eligible_members.iter().any(|(m, _)| m == &ek) {
+              let p = format!(
+                "Tanggapi topik dari Pemilik dan pendapat {speaker_alias} sebelumnya."
+              );
+              picked = Some((ek, ech, None, p));
+              break;
+            }
+          }
+
+          if picked.is_none() && round < MAX_ROUNDS {
+            let (_, mentioned) = Self::parse_at_mentions(&reply_text, &eligible_members);
+            if let Some(target_key) = mentioned.into_iter().find(|k| k != &actual_key) {
+              let p = format!(
+                "Balas pesan dari @{speaker_alias} di transkrip diskusi di atas."
+              );
+              picked = Some((target_key, None, None, p));
+            } else if round == 0 && !user_explicit_target {
+              if let Some((peer_key, _)) = eligible_members
+                .iter()
+                .find(|(k, _)| k != &actual_key && !spoken_keys.contains(k))
+              {
+                let p = format!(
+                  "Berikan tanggapan atau sudut pandangmu terhadap pendapat @{speaker_alias} di atas."
+                );
+                picked = Some((peer_key.clone(), None, None, p));
+              }
+            }
+          } else if picked.is_none() && round >= MAX_ROUNDS {
+            if let Some(lk) = leader_key.filter(|k| k != &actual_key) {
+              let p = "Diskusi sudah mencapai batas 3 putaran. Buat rangkuman akhir yang ringkas (poin sepakat, perbedaan pendapat jika ada, dan kesimpulan/langkah lanjut) untuk Pemilik.".to_string();
+              picked = Some((lk, None, Some("Rangkuman".to_string()), p));
+            }
+          }
+
+          if let Some((next_key, next_ch, stage_lbl, next_prompt)) = picked {
+            let next_alias = Self::resolve_member_alias_locked(&locked, &next_key)
+              .unwrap_or_else(|| next_key.uuid.chars().take(6).collect());
+            let new_msg_id = Uuid::new_v4().hyphenated().to_string();
+            let next_hop = (round + 1).min(u8::MAX as usize) as u8;
+            let is_summary = stage_lbl.is_some();
+            locked.store.group_chats[g_idx].messages.push(GroupChatMessage {
+              id: new_msg_id.clone(),
+              role: "assistant".to_string(),
+              sender: Some(next_key.clone()),
+              sender_name: next_alias,
+              content: String::new(),
+              created_at_ms: now_ms(),
+              status: GroupReplyStatus::Queued,
+              targets: Vec::new(),
+              error: None,
+              stage_label: stage_lbl.clone(),
+              hop_depth: next_hop,
+              auto_routed_channel: next_ch.as_ref().map(|p| p.as_str().to_string()),
+              media: Vec::new(),
+              pending_approval: None,
+              remote_id: None,
+              reply_to: Some(current_msg_id.clone()),
+              reply_to_name: Some(speaker_alias),
+            });
+            let msgs = &mut locked.store.group_chats[g_idx].messages;
+            if msgs.len() > 120 {
+              let excess = msgs.len() - 120;
+              msgs.drain(..excess);
+            }
+            if save_store_atomic(&locked.store_path, &locked.store).is_ok() {
+              Some((
+                Self::snapshot_from_locked(&locked),
+                next_key,
+                new_msg_id,
+                next_ch,
+                stage_lbl,
+                next_prompt,
+                is_summary,
+              ))
+            } else {
+              None
+            }
+          } else {
+            None
+          }
+        } else {
+          None
+        }
+      };
+
+      let Some((snap, next_key, new_msg_id, next_ch, stage_lbl, next_prompt, is_summary)) =
+        next_step
+      else {
+        break;
+      };
+
+      self.emit_snapshot(&app, &snap);
+      if is_summary {
+        let _ = self
+          .run_group_member_turn_with_failover(
+            &app,
+            &group_id,
+            &next_key,
+            &new_msg_id,
+            &user_msg_id,
+            &next_prompt,
+            stage_lbl.as_deref(),
+            None,
+            None,
+            (round + 1).min(u8::MAX as usize) as u8,
+            next_ch.as_ref(),
+          )
+          .await;
+        break;
+      }
+
+      round += 1;
+      current_key = next_key;
+      current_msg_id = new_msg_id;
+      current_auto_ch = next_ch;
+      current_stage = stage_lbl;
+      current_prompt = next_prompt;
+    }
   }
 }
 
@@ -25267,6 +26100,8 @@ mod tests {
       workflow_mode: GroupWorkflowMode::Parallel,
       max_relay_hops: 2,
       thread_bindings: Vec::new(),
+      shared_memory: Vec::new(),
+      workspace_tasks: Vec::new(),
       messages: vec![
         GroupChatMessage {
           id: "msg-old-removed".to_string(),
@@ -25284,6 +26119,8 @@ mod tests {
           media: Vec::new(),
           pending_approval: None,
           remote_id: None,
+          reply_to: None,
+          reply_to_name: None,
         },
         GroupChatMessage {
           id: "msg-u-1".to_string(),
@@ -25301,6 +26138,8 @@ mod tests {
           media: Vec::new(),
           pending_approval: None,
           remote_id: None,
+          reply_to: None,
+          reply_to_name: None,
         },
         GroupChatMessage {
           id: "msg-a-1".to_string(),
@@ -25318,6 +26157,8 @@ mod tests {
           media: Vec::new(),
           pending_approval: None,
           remote_id: None,
+          reply_to: None,
+          reply_to_name: None,
         },
         GroupChatMessage {
           id: "msg-a-2".to_string(),
@@ -25335,6 +26176,8 @@ mod tests {
           media: Vec::new(),
           pending_approval: None,
           remote_id: None,
+          reply_to: None,
+          reply_to_name: None,
         },
       ],
     };
@@ -25571,6 +26414,8 @@ mod tests {
           thread_url: "https://muse.ai/c/bound-1".to_string(),
           updated_at_ms: 1,
         }],
+        shared_memory: Vec::new(),
+        workspace_tasks: Vec::new(),
       });
     }
 
@@ -25727,6 +26572,8 @@ mod tests {
       workflow_mode: GroupWorkflowMode::Parallel,
       max_relay_hops: 2,
       thread_bindings: Vec::new(),
+      shared_memory: Vec::new(),
+      workspace_tasks: Vec::new(),
     });
     let eligible = SessionManager::collect_group_eligible_members_locked(&locked, 0);
 
@@ -25852,6 +26699,8 @@ mod tests {
       workflow_mode: GroupWorkflowMode::Parallel,
       max_relay_hops: 2,
       thread_bindings: Vec::new(),
+      shared_memory: Vec::new(),
+      workspace_tasks: Vec::new(),
     });
     let eligible = SessionManager::collect_group_eligible_members_locked(&locked, 0);
 
@@ -25979,6 +26828,8 @@ mod tests {
         workflow_mode: GroupWorkflowMode::Parallel,
         max_relay_hops: 2,
         thread_bindings: vec![],
+        shared_memory: Vec::new(),
+        workspace_tasks: Vec::new(),
       }],
       external_agents: Vec::new(),
       cue_direct_chats: Vec::new(),

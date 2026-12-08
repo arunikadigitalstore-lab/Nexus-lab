@@ -222,7 +222,7 @@ export interface GroupMemberRole {
   cueAgentUid?: string | null;
 }
 
-export type GroupWorkflowMode = "parallel" | "review" | "a2a_relay";
+export type GroupWorkflowMode = "parallel" | "review" | "a2a_relay" | "discussion";
 
 export interface GroupThreadBinding {
   member: AccountKey;
@@ -316,6 +316,36 @@ export interface GroupChatMessage {
   autoRoutedChannel?: string | null;
   media?: GroupMediaAttachment[];
   pendingApproval?: DirectApprovalRequest | null;
+  replyTo?: string | null;
+  replyToName?: string | null;
+}
+
+export interface SharedMemoryEntry {
+  id: string;
+  text: string;
+  source: string;
+  author?: string | null;
+  createdAtMs: number;
+  tags: string[];
+}
+
+export interface WorkspaceTaskComment {
+  id: string;
+  author: string;
+  text: string;
+  createdAtMs: number;
+}
+
+export interface WorkspaceTask {
+  id: string;
+  title: string;
+  description: string;
+  status: string;
+  assignee?: AccountKey | null;
+  assigneeName: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  comments: WorkspaceTaskComment[];
 }
 
 export interface GroupChatRecord {
@@ -330,6 +360,8 @@ export interface GroupChatRecord {
   workflowMode?: GroupWorkflowMode;
   maxRelayHops?: number;
   threadBindings?: GroupThreadBinding[];
+  sharedMemory?: SharedMemoryEntry[];
+  workspaceTasks?: WorkspaceTask[];
 }
 
 export interface CueDirectChatRecord {

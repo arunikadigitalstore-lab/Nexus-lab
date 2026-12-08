@@ -1701,6 +1701,105 @@ async fn reset_group_thread_binding(
 }
 
 #[tauri::command]
+async fn stop_group_discussion(
+  mgr: State<'_, Arc<SessionManager>>,
+  app: AppHandle,
+  webview: tauri::Webview,
+  group_id: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("Aksi ini hanya tersedia dari halaman utama".to_string());
+  }
+  mgr.stop_group_discussion(&app, group_id).await
+}
+
+#[tauri::command]
+async fn shared_memory_add(
+  mgr: State<'_, Arc<SessionManager>>,
+  app: AppHandle,
+  webview: tauri::Webview,
+  group_id: String,
+  text: String,
+  source: Option<String>,
+  author: Option<String>,
+  tags: Option<Vec<String>>,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("Aksi ini hanya tersedia dari halaman utama".to_string());
+  }
+  mgr
+    .shared_memory_add(&app, group_id, text, source, author, tags)
+    .await
+}
+
+#[tauri::command]
+async fn shared_memory_delete(
+  mgr: State<'_, Arc<SessionManager>>,
+  app: AppHandle,
+  webview: tauri::Webview,
+  group_id: String,
+  entry_id: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("Aksi ini hanya tersedia dari halaman utama".to_string());
+  }
+  mgr.shared_memory_delete(&app, group_id, entry_id).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn workspace_task_upsert(
+  mgr: State<'_, Arc<SessionManager>>,
+  app: AppHandle,
+  webview: tauri::Webview,
+  group_id: String,
+  task_id: Option<String>,
+  title: String,
+  description: String,
+  status: String,
+  assignee: Option<AccountKey>,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("Aksi ini hanya tersedia dari halaman utama".to_string());
+  }
+  mgr
+    .workspace_task_upsert(&app, group_id, task_id, title, description, status, assignee)
+    .await
+}
+
+#[tauri::command]
+async fn workspace_task_delete(
+  mgr: State<'_, Arc<SessionManager>>,
+  app: AppHandle,
+  webview: tauri::Webview,
+  group_id: String,
+  task_id: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("Aksi ini hanya tersedia dari halaman utama".to_string());
+  }
+  mgr.workspace_task_delete(&app, group_id, task_id).await
+}
+
+#[tauri::command]
+async fn workspace_task_add_comment(
+  mgr: State<'_, Arc<SessionManager>>,
+  app: AppHandle,
+  webview: tauri::Webview,
+  group_id: String,
+  task_id: String,
+  author: String,
+  text: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("Aksi ini hanya tersedia dari halaman utama".to_string());
+  }
+  mgr
+    .workspace_task_add_comment(&app, group_id, task_id, author, text)
+    .await
+}
+
+#[tauri::command]
 async fn get_site_adapters(
   mgr: State<'_, Arc<SessionManager>>,
   webview: tauri::Webview,
@@ -2148,6 +2247,12 @@ pub fn run() {
       delete_external_agent,
       update_group_workflow,
       reset_group_thread_binding,
+      stop_group_discussion,
+      shared_memory_add,
+      shared_memory_delete,
+      workspace_task_upsert,
+      workspace_task_delete,
+      workspace_task_add_comment,
       get_site_adapters,
       save_site_adapter_overrides,
       reset_site_adapter_overrides,
