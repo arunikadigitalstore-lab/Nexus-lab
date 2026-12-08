@@ -53,6 +53,9 @@ import type {
   ProxyPool,
   ProxyTestResult,
   QuotaDetail,
+  RoomMessage,
+  RoomMessageDeltaEvent,
+  DiagnosticLogSnapshot,
   ScanQrResult,
   SharedMemoryEntry,
   SiteAdaptersSnapshot,
@@ -275,6 +278,11 @@ type ModalMode =
       replySoundCustomDataUrl: string | null;
       clearReplySoundCustom: boolean;
       notifyOnlyWhenBackground: boolean;
+      diagOpen?: boolean;
+      diagLoading?: boolean;
+      diagData?: DiagnosticLogSnapshot | null;
+      diagError?: string;
+      diagCopied?: boolean;
       error?: string;
       saving?: boolean;
     }
@@ -1623,6 +1631,166 @@ const groupDrafts: Record<string, string> = {};
 const groupTargets: Record<string, AccountKey[]> = {};
 const groupAutoChannels: Record<string, string[]> = {};
 let newTopicConfirmGroupId: string | null = null;
+const roomMessagesMap = new Map<string, Map<string, RoomMessage>>();
+const roomSyncInFlight = new Set<string>();
+
+function upsertRoomMessage(msg: RoomMessage): void {
+  let roomMap = roomMessagesMap.get(msg.roomId);
+  if (!roomMap) {
+    roomMap = new Map<string, RoomMessage>();
+    roomMessagesMap.set(msg.roomId, roomMap);
+  }
+  roomMap.set(msg.id, msg);
+}
+
+function clearLocalRoomMessages(roomId: string): void {
+  roomMessagesMap.delete(roomId);
+}
+
+function getSortedRoomMessages(roomId: string): RoomMessage[] {
+  const roomMap = roomMessagesMap.get(roomId);
+  if (!roomMap || roomMap.size === 0) return [];
+  return Array.from(roomMap.values()).sort((a, b) => a.seq - b.seq);
+}
+
+function getRoomResumeSeq(roomId: string): number {
+  const sorted = getSortedRoomMessages(roomId);
+  let lastFinalSeq = 0;
+  for (const m of sorted) {
+    if (m.status === "streaming") {
+      break;
+    }
+    if (m.seq > lastFinalSeq) {
+      lastFinalSeq = m.seq;
+    }
+  }
+  return lastFinalSeq;
+}
+
+function parseSenderKey(senderId: string): AccountKey | null {
+  const idx = senderId.indexOf(":");
+  if (idx <= 0 || idx + 1 >= senderId.length) return null;
+  return {
+    providerId: senderId.slice(0, idx),
+    uuid: senderId.slice(idx + 1),
+  };
+}
+
+function parseIsoTimeMs(iso: string, fallback = 0): number {
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function resolveActiveRoomMemberAliases(state: ManagerSnapshot | null, roomId: string): string[] {
+  const grp = state?.groupChats.find((g) => g.id === roomId);
+  if (!state || !grp) return [];
+  return grp.members.flatMap((m) => {
+    const meta = resolveMemberMeta(state, m);
+    const tag = memberProviderTag(m.providerId);
+    return [`${meta.alias}(${tag})`, `${tag}:${meta.alias}`, meta.alias];
+  });
+}
+
+function roomMessagesToExportShape(msgs: RoomMessage[]): GroupChatMessage[] {
+  return msgs.map((m) => ({
+    id: m.id,
+    role: m.senderType === "human" ? "user" : "assistant",
+    sender: m.senderType === "ai" ? parseSenderKey(m.senderId) : null,
+    senderName: m.senderName,
+    content: m.contentText,
+    createdAtMs: parseIsoTimeMs(m.createdAt, Date.now()),
+    status: m.status === "final" ? "done" : m.status === "failed" ? "error" : m.status === "streaming" ? "streaming" : "error",
+    targets: [],
+    error: m.errorDetail ?? null,
+    replyTo: m.replyToId ?? null,
+    replyToName: null,
+  }));
+}
+
+async function syncRoomMessages(roomId: string, fullReload = false): Promise<void> {
+  if (!roomId || roomSyncInFlight.has(roomId)) return;
+  roomSyncInFlight.add(roomId);
+  try {
+    const sinceSeq = fullReload ? 0 : getRoomResumeSeq(roomId);
+    const fetched = await invoke<RoomMessage[]>("get_messages_since", {
+      roomId,
+      lastSeq: sinceSeq,
+    });
+    if (fullReload) {
+      roomMessagesMap.set(roomId, new Map<string, RoomMessage>());
+    }
+    let changed = fullReload;
+    for (const m of fetched) {
+      const prev = roomMessagesMap.get(roomId)?.get(m.id);
+      if (
+        !prev ||
+        prev.status !== m.status ||
+        prev.contentText !== m.contentText ||
+        prev.errorDetail !== m.errorDetail ||
+        prev.seq !== m.seq ||
+        prev.isPinned !== m.isPinned
+      ) {
+        upsertRoomMessage(m);
+        changed = true;
+      }
+    }
+    if (changed && snapshot?.activeGroupId === roomId) {
+      rerenderPreservingScroll();
+    }
+  } catch {
+  } finally {
+    roomSyncInFlight.delete(roomId);
+  }
+}
+
+function patchStreamingMessageDom(evt: RoomMessageDeltaEvent): void {
+  const existing = roomMessagesMap.get(evt.roomId)?.get(evt.id);
+  if (!existing) {
+    void syncRoomMessages(evt.roomId);
+    return;
+  }
+  if (existing.status !== "streaming") {
+    return;
+  }
+  if (existing.contentText === evt.fullText) return;
+  existing.contentText = evt.fullText;
+
+  if (
+    !snapshot ||
+    snapshot.activeGroupId !== evt.roomId ||
+    viewMode !== "groups" ||
+    groupSubView !== "discussion"
+  ) {
+    return;
+  }
+
+  const msgEl = document.querySelector<HTMLElement>(`.group-msg[data-msg-id="${CSS.escape(evt.id)}"]`);
+  if (!msgEl) {
+    rerenderPreservingScroll();
+    return;
+  }
+  const bubbleEl = msgEl.querySelector<HTMLElement>(".group-bubble.assistant");
+  if (!bubbleEl) return;
+
+  const aliases = resolveActiveRoomMemberAliases(snapshot, evt.roomId);
+  const renderedHtml = renderMessageTextWithMentions(evt.fullText, aliases);
+  let textEl = bubbleEl.querySelector<HTMLElement>(".group-msg-text");
+  if (!textEl) {
+    bubbleEl.querySelector(".group-msg-pending")?.remove();
+    textEl = document.createElement("div");
+    textEl.className = "group-msg-text md-rendered";
+    bubbleEl.prepend(textEl);
+  }
+  textEl.innerHTML = renderedHtml;
+
+  const scrollBox = msgEl.closest<HTMLElement>(".group-messages");
+  if (scrollBox) {
+    const distFromBottom = scrollBox.scrollHeight - scrollBox.scrollTop - scrollBox.clientHeight;
+    if (distFromBottom < 96) {
+      scrollBox.scrollTop = scrollBox.scrollHeight;
+    }
+  }
+}
 type ChatScrollState = {
   scrollTop: number;
   atBottom: boolean;
@@ -2286,13 +2454,14 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
     ) {
       continue;
     }
-    const lastMsg = g.messages[g.messages.length - 1];
-    const lastTs = lastMsg?.createdAtMs ?? g.createdAtMs;
+    const roomMsgs = getSortedRoomMessages(g.id);
+    const lastMsg = roomMsgs[roomMsgs.length - 1];
+    const lastTs = lastMsg ? parseIsoTimeMs(lastMsg.createdAt, g.createdAtMs) : g.createdAtMs;
     const rawPreview = lastMsg
-      ? lastMsg.content.trim()
-        ? `${lastMsg.senderName || (lastMsg.role === "user" ? t("我") : "AI")}: ${lastMsg.content.trim()}`
-        : lastMsg.media && lastMsg.media.length > 0
-          ? t("{0}: [附件 {1}]", lastMsg.senderName || "AI", lastMsg.media.length)
+      ? lastMsg.contentText.trim()
+        ? `${lastMsg.senderType === "human" ? "Owner" : lastMsg.senderName || "AI"}: ${lastMsg.contentText.trim()}`
+        : lastMsg.status === "streaming"
+          ? `${lastMsg.senderName || "AI"} sedang mengetik…`
           : t("{0} 位成员协同", g.members.length)
       : t("{0} 个 AI 成员 · 点击进入协同", g.members.length);
     const active = viewMode === "groups" && state.activeGroupId === g.id;
@@ -2543,7 +2712,7 @@ function renderDesktopContactsTab(
                               <div class="wx-contact-name-row">
                                 <span class="wx-contact-name">${escapeHtml(g.name)}</span>
                               </div>
-                              <div class="wx-contact-sub">${tHtml("{0} 个成员 · {1} 条消息", g.members.length, g.messages.length)}</div>
+                              <div class="wx-contact-sub">${tHtml("{0} 个成员 · {1} 条消息", g.members.length, getSortedRoomMessages(g.id).length)}</div>
                             </div>
                           </div>
                         `;
@@ -2617,6 +2786,7 @@ function renderDesktopDetailDrawer(
       state.groupChats[0] ??
       null;
     if (!group) return "";
+    const drawerMsgs = getSortedRoomMessages(group.id);
     const modeLabel = "Diskusi";
     return `
       <aside class="wx-detail-drawer">
@@ -2628,7 +2798,7 @@ function renderDesktopDetailDrawer(
               <span class="wx-brand-tag group">${escapeHtml(modeLabel)}</span>
             </div>
             <div class="wx-drawer-kv"><span>${tHtml("成员数量")}</span><strong>${tHtml("{0} 个", group.members.length)}</strong></div>
-            <div class="wx-drawer-kv"><span>${tHtml("消息总数")}</span><strong>${tHtml("{0} 条", group.messages.length)}</strong></div>
+            <div class="wx-drawer-kv"><span>${tHtml("消息总数")}</span><strong>${tHtml("{0} 条", drawerMsgs.length)}</strong></div>
             <div class="wx-drawer-kv"><span>${tHtml("共享技能")}</span><strong>${tHtml("{0} 启用", group.sharedSkills.filter((s) => s.enabled).length)}</strong></div>
           </div>
           <div class="wx-drawer-section-title">${tHtml("群成员 ({0})", group.members.length)}</div>
@@ -2675,8 +2845,8 @@ function renderDesktopDetailDrawer(
             <button id="drawer-group-edit-btn" class="wx-drawer-btn" type="button">${tHtml("编辑群名与成员")}</button>
             <button id="drawer-group-knowledge-btn" class="wx-drawer-btn" type="button">${tHtml("配置共享上下文与技能")}</button>
             <button class="wx-drawer-btn" data-desktop-pin-id="${escapeHtml(`group:${group.id}`)}" type="button">${desktopPinnedIds.has(`group:${group.id}`) ? t("取消置顶群聊") : t("置顶该群聊")}</button>
-            <button id="drawer-group-export-btn" class="wx-drawer-btn" type="button" ${group.messages.length === 0 ? "disabled" : ""}>${tHtml("导出聊天记录 (MD)")}</button>
-            <button id="drawer-group-clear-btn" class="wx-drawer-btn" type="button" ${group.messages.length === 0 ? "disabled" : ""}>${tHtml("清空群聊记录")}</button>
+            <button id="drawer-group-export-btn" class="wx-drawer-btn" type="button" ${drawerMsgs.length === 0 ? "disabled" : ""}>${tHtml("导出聊天记录 (MD)")}</button>
+            <button id="drawer-group-clear-btn" class="wx-drawer-btn" type="button" ${drawerMsgs.length === 0 ? "disabled" : ""}>${tHtml("清空群聊记录")}</button>
             <button id="drawer-group-delete-btn" class="wx-drawer-btn danger" type="button">${tHtml("删除群聊")}</button>
           </div>
         </div>
@@ -3004,7 +3174,7 @@ function renderUserAvatarHtml(): string {
 }
 
 function groupHasNeedsAuth(group: GroupChatRecord): boolean {
-  return group.messages.some((m) => m.status === "needs_auth");
+  return getSortedRoomMessages(group.id).some((m) => m.status === "failed");
 }
 
 function isExternalProviderId(providerId: ProviderId): boolean {
@@ -3113,14 +3283,6 @@ function groupByMemberCategory<T extends { key: AccountKey }>(
     }
   }
   return result;
-}
-
-function resolveGroupMessageSenderName(state: ManagerSnapshot, msg: GroupChatMessage): string {
-  if (msg.sender && isExternalProviderId(msg.sender.providerId)) {
-    return findExternalAgent(state, msg.sender)?.name || msg.senderName;
-  }
-  const acc = findAccountRecord(state, msg.sender);
-  return acc?.alias || msg.senderName;
 }
 
 function resolveAccountAvatarUrl(
@@ -4646,6 +4808,39 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </div>
           </div>
           ` : ""}
+          <div class="setting-field">
+            <div class="setting-field-head">
+              <span class="modal-desc">Diagnostik & Log Runtime (SQLite WAL)</span>
+              <button id="modal-toggle-diag-btn" class="btn mini-test-btn" type="button" ${saving ? "disabled" : ""}>${modal.diagOpen ? "Sembunyikan Log" : "Log Diagnostik"}</button>
+            </div>
+            ${
+              modal.diagOpen
+                ? `<div class="diag-log-panel">
+                    ${
+                      modal.diagLoading
+                        ? `<div class="modal-hint">Memuat log diagnostik...</div>`
+                        : modal.diagError
+                          ? `<div class="modal-hint error-hint">${escapeHtml(modal.diagError)}</div>`
+                          : modal.diagData
+                            ? `
+                              <div class="diag-log-meta">
+                                <span>Mode: <strong>${escapeHtml(modal.diagData.dbStatus.journalMode.toUpperCase())}</strong></span>
+                                <span>Timeout: <strong>${modal.diagData.dbStatus.busyTimeoutMs} ms</strong></span>
+                                <span>Pesan: <strong>${modal.diagData.dbStatus.totalMessages}</strong></span>
+                                <span>Memori: <strong>${modal.diagData.dbStatus.totalSharedMemory}</strong></span>
+                              </div>
+                              <pre class="diag-log-pre">${escapeHtml(modal.diagData.plainText)}</pre>
+                              <div class="diag-log-actions">
+                                <button id="modal-refresh-diag-btn" class="mini-btn" type="button">Muat Ulang</button>
+                                <button id="modal-copy-diag-btn" class="mini-btn primary-text" type="button">${modal.diagCopied ? "Tersalin ✓" : "Salin Log"}</button>
+                              </div>
+                            `
+                            : `<div class="modal-hint">Klik Muat Ulang untuk mengambil log terbaru.</div>`
+                    }
+                  </div>`
+                : `<div class="modal-hint">Lihat 100 baris log backend terakhir (error API, transkrip, status SQLite) untuk debugging di HP.</div>`
+            }
+          </div>
           ${modal.error ? `<div id="modal-error-box" class="update-error-box" role="alert">${escapeHtml(tBackend(modal.error))}</div>` : ""}
           <div class="modal-footer">
             <button id="modal-cancel-btn" class="btn" type="button" ${saving ? "disabled" : ""}>${tHtml("取消")}</button>
@@ -6134,30 +6329,33 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
       continue;
     }
     const active = state.activeGroupId === g.id && viewMode === "groups";
+    const roomMsgs = getSortedRoomMessages(g.id);
     const hasNeedsAuth = groupHasNeedsAuth(g);
-    const isStreaming = g.messages.some(
-      (m) => m.status === "queued" || m.status === "sending" || m.status === "streaming"
-    );
-    const lastMsg = g.messages[g.messages.length - 1];
-    const lastSenderName = lastMsg ? resolveGroupMessageSenderName(state, lastMsg) : "";
+    const isStreaming = roomMsgs.some((m) => m.status === "streaming");
+    const lastMsg = roomMsgs[roomMsgs.length - 1];
+    const lastSenderKey = lastMsg && lastMsg.senderType === "ai" ? parseSenderKey(lastMsg.senderId) : null;
+    const lastSenderName = lastMsg
+      ? lastMsg.senderType === "human"
+        ? "Owner"
+        : (lastSenderKey ? resolveMemberMeta(state, lastSenderKey).alias : lastMsg.senderName)
+      : "";
     const preview = lastMsg
-      ? lastMsg.status === "needs_auth"
-        ? t("[待授权] {0}", lastSenderName)
-        : lastMsg.role === "user"
-          ? t("我: {0}", lastMsg.content)
-          : lastMsg.status === "queued"
-            ? t("{0}: 排队等待回复…", lastSenderName)
-            : lastMsg.content
-              ? `${lastSenderName}: ${lastMsg.content}`
-              : lastMsg.media && lastMsg.media.length > 0
-                ? t("{0}: [附件 {1}]", lastSenderName, lastMsg.media.length)
-                : t("{0} 正在回复…", lastSenderName)
-      : t("{0} 位成员 · 点击开始群聊", g.members.length);
-    const timeText = lastMsg ? formatShortTime(lastMsg.createdAtMs) : "";
+      ? lastMsg.status === "failed"
+        ? `[Gagal] ${lastSenderName}`
+        : lastMsg.senderType === "human"
+          ? `Owner: ${lastMsg.contentText}`
+          : lastMsg.status === "streaming" && !lastMsg.contentText.trim()
+            ? `${lastSenderName} sedang mengetik…`
+            : lastMsg.contentText.trim()
+              ? `${lastSenderName}: ${lastMsg.contentText.trim()}`
+              : `${lastSenderName}: [${lastMsg.status}]`
+      : t("{0} 个 AI 成员 · 点击开始群聊", g.members.length);
+    const lastMs = lastMsg ? parseIsoTimeMs(lastMsg.createdAt, g.createdAtMs) : g.createdAtMs;
+    const timeText = lastMsg ? formatShortTime(lastMs) : "";
     const unread = getUnreadCount(unreadKeyForGroup(g.id));
 
     entries.push({
-      sortMs: lastMsg?.createdAtMs ?? g.createdAtMs,
+      sortMs: lastMs,
       rank: lastMsg ? 0 : 1,
       html: `
         <div class="wx-chat-row wx-mob-chat-row ${active ? "active" : ""}" data-select-group-id="${escapeHtml(g.id)}">
@@ -7896,23 +8094,28 @@ function getLatestRoundCompletedReplies(
   state: ManagerSnapshot,
   group: GroupChatRecord
 ): { userText: string; replies: Array<{ speaker: string; text: string }> } | null {
+  const msgs = getSortedRoomMessages(group.id);
   let lastUserIdx = -1;
-  for (let i = group.messages.length - 1; i >= 0; i -= 1) {
-    if (group.messages[i].role === "user") {
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    if (msgs[i].senderType === "human") {
       lastUserIdx = i;
       break;
     }
   }
   if (lastUserIdx < 0) return null;
-  const replies = group.messages
+  const replies = msgs
     .slice(lastUserIdx + 1)
-    .filter((m) => m.role === "assistant" && m.status === "done" && m.content.trim().length > 0)
-    .map((m) => ({
-      speaker: resolveGroupMessageSenderName(state, m),
-      text: m.content.trim(),
-    }));
+    .filter((m) => m.senderType === "ai" && m.status === "final" && m.contentText.trim().length > 0)
+    .map((m) => {
+      const sk = parseSenderKey(m.senderId);
+      const speaker = sk ? resolveMemberMeta(state, sk).alias : m.senderName;
+      return {
+        speaker,
+        text: m.contentText.trim(),
+      };
+    });
   if (replies.length === 0) return null;
-  return { userText: group.messages[lastUserIdx].content.trim(), replies };
+  return { userText: msgs[lastUserIdx].contentText.trim(), replies };
 }
 
 function renderGroupRightStage(state: ManagerSnapshot): string {
@@ -7935,26 +8138,23 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
     `;
   }
 
+  const roomMessages = getSortedRoomMessages(activeGroup.id);
+  const roomMsgById = new Map<string, RoomMessage>(roomMessages.map((m) => [m.id, m]));
   const workflowMode: GroupWorkflowMode = activeGroup.workflowMode ?? "discussion";
   const maxRelayHops = activeGroup.maxRelayHops ?? 2;
-  const isGroupDiscussing = activeGroup.messages.some(
-    (m) => m.status === "queued" || m.status === "sending" || m.status === "streaming"
-  );
+  const isGroupDiscussing = roomMessages.some((m) => m.status === "streaming");
   const draftVal = groupDrafts[activeGroup.id] ?? "";
   const selectedTargets = (groupTargets[activeGroup.id] ?? []).filter((t) =>
     activeGroup.members.some((m) => sameAccountKey(m, t))
   );
   const memberEntries = activeGroup.members.map((m) => {
     const meta = resolveMemberMeta(state, m);
-    const isNeedsAuth = activeGroup.messages.some(
-      (msg) =>
-        msg.status === "needs_auth" && msg.sender && sameAccountKey(msg.sender, m)
+    const sid = `${m.providerId}:${m.uuid}`;
+    const isNeedsAuth = roomMessages.some(
+      (msg) => msg.status === "failed" && msg.senderId === sid
     );
-    const isBusy = activeGroup.messages.some(
-      (msg) =>
-        (msg.status === "queued" || msg.status === "sending" || msg.status === "streaming") &&
-        msg.sender &&
-        sameAccountKey(msg.sender, m)
+    const isBusy = roomMessages.some(
+      (msg) => msg.status === "streaming" && msg.senderId === sid
     );
     const hasBinding = !meta.isExternal && Boolean(
       (activeGroup.threadBindings ?? []).some((tb) => sameAccountKey(tb.member, m))
@@ -8026,16 +8226,16 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
 
   const groupQ = groupSearchQuery.trim().toLowerCase();
   const visibleGroupMessages = groupQ
-    ? activeGroup.messages.filter(
+    ? roomMessages.filter(
         (m) =>
-          m.content.toLowerCase().includes(groupQ) ||
+          m.contentText.toLowerCase().includes(groupQ) ||
           (m.senderName ?? "").toLowerCase().includes(groupQ)
       )
-    : activeGroup.messages;
+    : roomMessages;
 
   let prevGroupMsgMs: number | null = null;
   const msgsHtml =
-    activeGroup.messages.length === 0
+    roomMessages.length === 0
       ? `
         <div class="group-empty-chat">
           <div class="group-empty-title">Grup Diskusi Siap</div>
@@ -8050,24 +8250,28 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
           </div>
         `
         : visibleGroupMessages
-            .map((msg: GroupChatMessage) => {
-            const showTimeDivider = shouldShowChatTimeDivider(prevGroupMsgMs, msg.createdAtMs);
-            prevGroupMsgMs = msg.createdAtMs;
+            .map((msg: RoomMessage) => {
+            const msgMs = parseIsoTimeMs(msg.createdAt, Date.now());
+            const showTimeDivider = shouldShowChatTimeDivider(prevGroupMsgMs, msgMs);
+            prevGroupMsgMs = msgMs;
             const timeDividerHtml = showTimeDivider
-              ? `<div class="chat-time-divider"><span>${escapeHtml(formatChatDividerTime(msg.createdAtMs))}</span></div>`
+              ? `<div class="chat-time-divider"><span>${escapeHtml(formatChatDividerTime(msgMs))}</span></div>`
               : "";
-            if (msg.role === "user") {
+            if (msg.senderType === "human") {
+              const targetKeys = msg.mentions
+                .map((s) => parseSenderKey(s))
+                .filter((k): k is AccountKey => Boolean(k));
               const targetSummary =
-                !msg.content.includes("@") &&
-                msg.targets.length > 0 &&
-                msg.targets.length < activeGroup.members.length
-                  ? `<div class="group-msg-targets">@${msg.targets
-                      .map((t) => {
-                        const meta = resolveMemberMeta(state, t);
+                !msg.contentText.includes("@") &&
+                targetKeys.length > 0 &&
+                targetKeys.length < activeGroup.members.length
+                  ? `<div class="group-msg-targets">@${targetKeys
+                      .map((tk) => {
+                        const meta = resolveMemberMeta(state, tk);
                         const isDup =
                           (groupAliasCounts.get(meta.alias.trim().toLowerCase()) ?? 0) > 1;
                         return isDup
-                          ? `${meta.alias}(${memberProviderTag(t.providerId)})`
+                          ? `${meta.alias}(${memberProviderTag(tk.providerId)})`
                           : meta.alias;
                       })
                       .map(escapeHtml)
@@ -8075,14 +8279,15 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                   : "";
               return `
                 ${timeDividerHtml}
-                <div class="group-msg user" data-msg-id="${escapeHtml(msg.id)}">
+                <div class="group-msg user" data-msg-id="${escapeHtml(msg.id)}" data-seq="${msg.seq}">
                   <div class="group-msg-user-col">
                     <div class="group-bubble user">
                       ${targetSummary}
-                      <div class="group-msg-text md-rendered">${renderMessageTextWithMentions(msg.content, memberAliases)}</div>
+                      <div class="group-msg-text md-rendered">${renderMessageTextWithMentions(msg.contentText, memberAliases)}</div>
                       <div class="group-save-ctx-wrap">
+                        <span class="group-msg-seq">#${msg.seq}</span>
                         <button class="group-pin-icon-btn" data-copy-group-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("复制消息")}" aria-label="${tHtml("复制消息")}" type="button">${ICON_COPY}</button>
-                        <button class="group-pin-icon-btn" data-pin-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("沉淀到共享上下文")}" aria-label="${tHtml("沉淀到共享上下文")}" type="button">${ICON_PIN}</button>
+                        <button class="group-pin-icon-btn" data-pin-msg-id="${escapeHtml(msg.id)}" data-tooltip="Simpan ke Memori Bersama" aria-label="Simpan ke Memori Bersama" type="button">${ICON_PIN}</button>
                       </div>
                     </div>
                   </div>
@@ -8091,127 +8296,95 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               `;
             }
 
-            const senderKey = msg.sender;
+            if (msg.senderType === "system") {
+              return `
+                ${timeDividerHtml}
+                <div class="group-msg system" data-msg-id="${escapeHtml(msg.id)}" data-seq="${msg.seq}">
+                  <div class="group-system-pill">#${msg.seq} · ${escapeHtml(msg.contentText)}</div>
+                </div>
+              `;
+            }
+
+            const senderKey = parseSenderKey(msg.senderId);
             const meta = senderKey ? resolveMemberMeta(state, senderKey) : null;
-            const senderDisplayName = resolveGroupMessageSenderName(state, msg);
+            const senderDisplayName =
+              (senderKey ? resolveMemberMeta(state, senderKey).alias : "") ||
+              msg.senderName ||
+              "AI";
             const jumpAttrs = senderKey
               ? meta?.isExternal
                 ? `data-open-ext-agent-id="${escapeHtml(senderKey.uuid)}"`
                 : `data-jump-provider="${escapeHtml(senderKey.providerId)}" data-jump-uuid="${escapeHtml(senderKey.uuid)}"`
               : "";
             const statusPill =
-              msg.status === "queued"
-                ? `<span class="group-status-pill queued">${tHtml("候场中")}</span>`
-                : msg.status === "sending"
-                  ? `<span class="group-status-pill sending">${tHtml("思考中…")}</span>`
-                  : msg.status === "streaming"
-                    ? `<span class="group-status-pill streaming">${tHtml("输入中…")}</span>`
-                    : msg.status === "needs_auth"
-                      ? `<span class="group-status-pill warn">${tHtml("需重新登录")}</span>`
-                      : msg.status === "error"
-                        ? `<span class="group-status-pill err">${tHtml("发送受阻")}</span>`
-                        : "";
-            const stagePill = msg.stageLabel
-              ? `<span class="group-stage-pill">${escapeHtml(msg.stageLabel)}</span>`
-              : "";
-            const replyToPill = msg.replyToName
-              ? `<span class="group-reply-to-pill">membalas @${escapeHtml(msg.replyToName)}</span>`
+              msg.status === "streaming"
+                ? `<span class="group-status-pill streaming">Mengetik…</span>`
+                : msg.status === "failed"
+                  ? `<span class="group-status-pill err">Gagal</span>`
+                  : msg.status === "cancelled"
+                    ? `<span class="group-status-pill cancelled">Dihentikan</span>`
+                    : "";
+            const parentMsg = msg.replyToId ? roomMsgById.get(msg.replyToId) : undefined;
+            const replyToPill = parentMsg
+              ? `<span class="group-reply-to-pill">membalas #${parentMsg.seq} @${escapeHtml(parentMsg.senderName)}</span>`
               : "";
 
-            const mediaItems = msg.media ?? [];
-            const mediaHtml =
-              mediaItems.length > 0
-                ? `<div class="group-msg-media">
-                    ${mediaItems
-                      .map((m) => {
-                        if (m.kind === "image") {
-                          return `<a class="group-media-img-link" href="${escapeHtml(m.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(m.name || t("点击查看大图"))}"><img class="group-media-img" src="${escapeHtml(m.url)}" alt="${escapeHtml(m.name || t("生成图片"))}" loading="lazy" /></a>`;
-                        }
-                        if (m.kind === "video") {
-                          return `<video class="group-media-video" src="${escapeHtml(m.url)}" controls preload="metadata"></video>`;
-                        }
-                        return `<a class="group-media-file" href="${escapeHtml(m.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(m.name || t("查看附件"))}</a>`;
-                      })
-                      .join("")}
-                  </div>`
+            const bodyContent = msg.contentText.trim()
+              ? `<div class="group-msg-text md-rendered">${renderMessageTextWithMentions(msg.contentText, memberAliases)}</div>`
+              : msg.status === "streaming"
+                ? `<div class="group-msg-pending">Sedang menyusun balasan…</div>`
+                : msg.status === "cancelled"
+                  ? `<div class="group-msg-pending">Dihentikan sebelum selesai.</div>`
+                  : "";
+
+            const pinBtnHtml =
+              msg.status === "final" && msg.contentText.trim()
+                ? `<button class="group-pin-icon-btn" data-pin-msg-id="${escapeHtml(msg.id)}" data-tooltip="Simpan ke Memori Bersama" aria-label="Simpan ke Memori Bersama" type="button">${ICON_PIN}</button>`
                 : "";
-
-            const bodyContent =
-              msg.content.trim() || mediaHtml
-                ? `${msg.content.trim() ? `<div class="group-msg-text md-rendered">${renderMessageTextWithMentions(msg.content, memberAliases)}</div>` : ""}${mediaHtml}`
-                : msg.status === "queued"
-                  ? `<div class="group-msg-pending">${tHtml("正在协调成员次序，稍后接入发言…")}</div>`
-                  : msg.status === "sending"
-                    ? `<div class="group-msg-pending">${tHtml("已收到问题，正在组织思路…")}</div>`
-                    : msg.status === "streaming"
-                      ? `<div class="group-msg-pending">${tHtml("正在输入回复内容…")}</div>`
-                      : "";
-
-            const canSyncReply = Boolean(
-              senderKey &&
-                !meta?.isExternal &&
-                msg.status !== "queued" &&
-                msg.status !== "sending" &&
-                msg.status !== "streaming"
-            );
-            const isSyncing = syncingMsgIds.has(msg.id);
-            const syncBtnHtml = canSyncReply
-              ? `<button class="group-pin-icon-btn ${isSyncing ? "is-spinning" : ""}" data-sync-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("同步最新回复（不重发）")}" aria-label="${tHtml("同步最新回复")}" type="button" ${isSyncing ? "disabled" : ""}>${ICON_REFRESH}</button>`
-              : "";
-            const pinBtnHtml = msg.content.trim()
-              ? `<button class="group-pin-icon-btn" data-pin-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("沉淀到共享上下文")}" aria-label="${tHtml("沉淀到共享上下文")}" type="button">${ICON_PIN}</button>`
-              : "";
-            const copyBtnHtml = msg.content.trim()
+            const copyBtnHtml = msg.contentText.trim()
               ? `<button class="group-pin-icon-btn" data-copy-group-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("复制消息")}" aria-label="${tHtml("复制消息")}" type="button">${ICON_COPY}</button>`
               : "";
             const pinHoverAction =
-              syncBtnHtml || pinBtnHtml || copyBtnHtml
-                ? `<div class="group-save-ctx-wrap ${isSyncing ? "is-active" : ""}">${copyBtnHtml}${syncBtnHtml}${pinBtnHtml}</div>`
+              pinBtnHtml || copyBtnHtml
+                ? `<div class="group-save-ctx-wrap">${copyBtnHtml}${pinBtnHtml}</div>`
                 : "";
 
-            const authCard =
-              msg.status === "needs_auth"
+            const errCard =
+              msg.status === "failed"
                 ? `
-                  <div class="group-auth-card">
-                    <span>${escapeHtml(msg.error ? tBackend(msg.error) : t("检测到安全授权弹窗，请切到该账号确认后重试"))}</span>
+                  <div class="group-error-box">
+                    <span>${escapeHtml(msg.errorDetail ? tBackend(msg.errorDetail) : "Gagal menerima balasan AI")}</span>
                     <div class="group-error-ops">
-                      <button class="mini-btn primary-text" data-retry-msg-id="${escapeHtml(msg.id)}" type="button">${tHtml("重试")}</button>
-                      ${canSyncReply ? `<button class="mini-btn" data-sync-msg-id="${escapeHtml(msg.id)}" type="button" ${isSyncing ? "disabled" : ""}>${isSyncing ? t("同步中…") : t("同步回复")}</button>` : ""}
-                      ${senderKey ? `<button class="mini-btn warn-btn" type="button" ${jumpAttrs}>${tHtml("前往该账号授权 →")}</button>` : ""}
+                      <button class="mini-btn primary-text" data-retry-msg-id="${escapeHtml(msg.id)}" type="button">Coba Lagi</button>
+                      ${senderKey ? `<button class="mini-btn" type="button" ${jumpAttrs}>${meta?.isExternal ? "Cek API" : "Cek Akun"}</button>` : ""}
                     </div>
                   </div>
                 `
-                : msg.status === "error" && msg.error
+                : msg.status === "cancelled"
                   ? `
-                    <div class="group-error-box">
-                      <span>${escapeHtml(tBackend(msg.error))}</span>
-                      <div class="group-error-ops">
-                        <button class="mini-btn primary-text" data-retry-msg-id="${escapeHtml(msg.id)}" type="button">${tHtml("重试")}</button>
-                        ${canSyncReply ? `<button class="mini-btn" data-sync-msg-id="${escapeHtml(msg.id)}" type="button" ${isSyncing ? "disabled" : ""}>${isSyncing ? t("同步中…") : t("同步回复")}</button>` : ""}
-                        ${senderKey ? `<button class="mini-btn" type="button" ${jumpAttrs}>${meta?.isExternal ? t("检查配置") : t("前往查看")}</button>` : ""}
-                      </div>
+                    <div class="group-error-ops" style="margin-top:6px;">
+                      <button class="mini-btn primary-text" data-retry-msg-id="${escapeHtml(msg.id)}" type="button">Ulangi</button>
                     </div>
                   `
                   : "";
 
             return `
               ${timeDividerHtml}
-              <div class="group-msg assistant" data-msg-id="${escapeHtml(msg.id)}">
-                <button class="group-msg-avatar-btn" type="button" title="${meta?.isExternal ? t("点击编辑「{0}」配置", escapeHtml(senderDisplayName)) : t("点击切换到「{0}」原生会话页", escapeHtml(senderDisplayName))}" ${jumpAttrs}>
+              <div class="group-msg assistant" data-msg-id="${escapeHtml(msg.id)}" data-seq="${msg.seq}">
+                <button class="group-msg-avatar-btn" type="button" title="${escapeHtml(senderDisplayName)}" ${jumpAttrs}>
                   ${renderMemberAvatarNode(state, meta?.acc, senderDisplayName, "", meta?.ext?.kind)}
                 </button>
                 <div class="group-msg-col">
                   <div class="group-msg-head">
                     <span class="group-msg-name">${escapeHtml(senderDisplayName)}</span>
                     ${meta ? `<span class="group-provider-tag">${escapeHtml(meta.providerShort)}</span>` : ""}
-                    ${msg.autoRoutedChannel ? `<span class="group-auto-pill" title="${tHtml("由渠道按剩余额度自动选号")}">${tHtml("自动选号")}</span>` : ""}
+                    <span class="group-msg-seq">#${msg.seq}</span>
                     ${replyToPill}
-                    ${stagePill}
                     ${statusPill}
                   </div>
-                  <div class="group-bubble assistant ${msg.status === "needs_auth" ? "needs-auth" : msg.status === "error" ? "has-error" : ""}">
+                  <div class="group-bubble assistant ${msg.status === "failed" ? "has-error" : ""}">
                     ${bodyContent}
-                    ${authCard}
+                    ${errCard}
                     ${pinHoverAction}
                   </div>
                 </div>
@@ -8351,8 +8524,8 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                   ${canPinRound ? `<button id="group-pin-round-btn" class="btn knowledge-btn" type="button">${ICON_PIN}<span>${tHtml("沉淀结论")}</span></button>` : ""}
                   <button id="group-knowledge-btn" class="btn knowledge-btn" type="button">${tHtml("知识库{0}", knowledgeCount > 0 ? `<span class="count-badge">${knowledgeCount}</span>` : "")}</button>
                   <button id="group-edit-members-btn" class="btn" type="button">${tHtml("编辑成员")}</button>
-                  <button id="group-export-md-btn" class="btn" type="button" ${activeGroup.messages.length === 0 ? "disabled" : ""}>${tHtml("导出")}</button>
-                  <button id="group-clear-msgs-btn" class="btn" type="button" ${activeGroup.messages.length === 0 ? "disabled" : ""}>${tHtml("清空")}</button>
+                  <button id="group-export-md-btn" class="btn" type="button" ${roomMessages.length === 0 ? "disabled" : ""}>${tHtml("导出")}</button>
+                  <button id="group-clear-msgs-btn" class="btn" type="button" ${roomMessages.length === 0 ? "disabled" : ""}>${tHtml("清空")}</button>
                 `
             }
           </div>
@@ -8381,7 +8554,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
         groupSearchOpen
           ? `<div class="chat-search-bar">
               <input id="group-search-input" class="chat-search-input" placeholder="${tHtml("搜索当前群聊消息内容或成员名称…")}" value="${escapeHtml(groupSearchQuery)}" />
-              ${groupQ ? `<span class="chat-search-count">${tHtml("匹配 {0} / {1}", visibleGroupMessages.length, activeGroup.messages.length)}</span>` : ""}
+              ${groupQ ? `<span class="chat-search-count">${tHtml("匹配 {0} / {1}", visibleGroupMessages.length, roomMessages.length)}</span>` : ""}
               <button id="group-search-clear-btn" class="mini-link-btn" type="button">${tHtml("关闭")}</button>
             </div>`
           : ""
@@ -9070,12 +9243,26 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       groupSubView = "discussion";
       viewMode = "groups";
       mobileGroupListOpen = false;
-      await callCommand("send_group_message", {
-        groupId: gid,
-        content: prompt,
-        targetMembers: task.assignee ? [task.assignee] : null,
-        autoChannels: null,
-      });
+      try {
+        const dedupeKey =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `ws-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const sent = await invoke<RoomMessage>("send_message", {
+          roomId: gid,
+          contentText: prompt,
+          clientDedupeKey: dedupeKey,
+          replyToId: null,
+          targetMembers: task.assignee ? [task.assignee] : null,
+        });
+        upsertRoomMessage(sent);
+        rerenderPreservingScroll();
+      } catch (err) {
+        if (snapshot) {
+          snapshot = { ...snapshot, notice: String(err) };
+          rerenderPreservingScroll();
+        }
+      }
     });
   });
 
@@ -9394,8 +9581,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     const g =
       state.groupChats.find((x) => x.id === state.activeGroupId) ??
       state.groupChats[0];
-    if (g && g.messages.length > 0) {
-      void exportConversationMarkdown(`${g.name}.md`, t("群聊：{0}", g.name), g.messages);
+    const msgs = g ? getSortedRoomMessages(g.id) : [];
+    if (g && msgs.length > 0) {
+      void exportConversationMarkdown(
+        `${g.name}.md`,
+        t("群聊：{0}", g.name),
+        roomMessagesToExportShape(msgs)
+      );
     }
   });
 
@@ -9403,7 +9595,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     const g =
       state.groupChats.find((x) => x.id === state.activeGroupId) ??
       state.groupChats[0];
-    if (g) await callCommand("clear_group_messages", { groupId: g.id });
+    if (!g) return;
+    const ok = await callCommand("clear_group_messages", { groupId: g.id });
+    if (ok) {
+      clearLocalRoomMessages(g.id);
+      rerenderPreservingScroll();
+    }
   });
 
   document.querySelector("#drawer-group-delete-btn")?.addEventListener("click", async () => {
@@ -9601,10 +9798,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       mobileGroupListOpen = false;
       if (gid === state.activeGroupId) {
         render();
+        void syncRoomMessages(gid, false);
         return;
       }
       forceChatScrollBottomKeys.add(`group:${gid}`);
       await callCommand("select_group_chat", { groupId: gid });
+      await syncRoomMessages(gid, true);
     });
   });
 
@@ -9621,16 +9820,16 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     btn.addEventListener("click", async () => {
       if (modal.kind !== "none" || !state.activeGroupId) return;
       const msgId = btn.dataset.pinMsgId;
-      const activeGroup = state.groupChats.find((g) => g.id === state.activeGroupId);
-      const msg = activeGroup?.messages.find((m) => m.id === msgId);
-      if (!msg || !msg.content.trim()) return;
-      const prefix =
-        msg.role === "user"
-          ? t("[用户]")
-          : `[${resolveGroupMessageSenderName(state, msg)}]`;
-      await callCommand("append_group_shared_context", {
+      if (!msgId) return;
+      const msg = roomMessagesMap.get(state.activeGroupId)?.get(msgId);
+      if (!msg || msg.status !== "final" || !msg.contentText.trim()) return;
+      const author = msg.senderType === "human" ? "Owner" : msg.senderName || "AI";
+      await callCommand("shared_memory_add", {
         groupId: state.activeGroupId,
-        snippet: `${prefix}: ${msg.content.trim()}`,
+        text: msg.contentText.trim().slice(0, 500),
+        source: "pin",
+        author,
+        tags: [msg.id],
       });
     });
   });
@@ -9677,7 +9876,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#group-clear-msgs-btn")?.addEventListener("click", async () => {
     if (!state.activeGroupId) return;
-    await callCommand("clear_group_messages", { groupId: state.activeGroupId });
+    const gid = state.activeGroupId;
+    const ok = await callCommand("clear_group_messages", { groupId: gid });
+    if (ok) {
+      clearLocalRoomMessages(gid);
+      rerenderPreservingScroll();
+    }
   });
 
   document.querySelector("#group-search-toggle-btn")?.addEventListener("click", () => {
@@ -9707,22 +9911,21 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       ? state.groupChats.find((g) => g.id === state.activeGroupId)
       : undefined;
     if (!activeGroup) return;
+    const msgs = getSortedRoomMessages(activeGroup.id);
     void exportConversationMarkdown(
       `${activeGroup.name}.md`,
       t("群聊：{0}", activeGroup.name),
-      activeGroup.messages
+      roomMessagesToExportShape(msgs)
     );
   });
 
   document.querySelectorAll<HTMLButtonElement>("[data-copy-group-msg-id]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const mid = btn.dataset.copyGroupMsgId;
-      const activeGroup = state.activeGroupId
-        ? state.groupChats.find((g) => g.id === state.activeGroupId)
-        : undefined;
-      const msg = activeGroup?.messages.find((m) => m.id === mid);
-      if (msg?.content) {
-        void copyTextWithFlash(msg.content, null);
+      if (!state.activeGroupId || !mid) return;
+      const msg = roomMessagesMap.get(state.activeGroupId)?.get(mid);
+      if (msg?.contentText) {
+        void copyTextWithFlash(msg.contentText, null);
       }
     });
   });
@@ -9754,7 +9957,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     groupDrafts[gid] = "";
     groupTargets[gid] = [];
     groupAutoChannels[gid] = [];
-    await callCommand("start_group_new_topic", { groupId: gid, keepSharedContext });
+    const ok = await callCommand("start_group_new_topic", { groupId: gid, keepSharedContext });
+    if (ok) {
+      clearLocalRoomMessages(gid);
+      rerenderPreservingScroll();
+    }
   };
 
   document.querySelector("#group-new-topic-keep-btn")?.addEventListener("click", () => {
@@ -9959,14 +10166,23 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     restoreScrollPosition();
     let ok = false;
     try {
-      ok = await callCommand("send_group_message", {
-        groupId: gid,
-        content: raw,
+      const dedupeKey =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const created = await invoke<RoomMessage>("send_message", {
+        roomId: gid,
+        contentText: raw,
+        clientDedupeKey: dedupeKey,
+        replyToId: null,
         targetMembers: chosen.length > 0 ? chosen : null,
-        autoChannels: chosenAutoChannels.length > 0 ? chosenAutoChannels : null,
       });
-      if (ok) {
-        forceChatScrollBottomKeys.add(`group:${gid}`);
+      upsertRoomMessage(created);
+      ok = true;
+      forceChatScrollBottomKeys.add(`group:${gid}`);
+    } catch (err) {
+      if (snapshot) {
+        snapshot = { ...snapshot, notice: String(err) };
       }
     } finally {
       groupSending = false;
@@ -13314,6 +13530,71 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
   });
 
+  const fetchDiagnosticLogsForModal = async () => {
+    if (modal.kind !== "settings") return;
+    modal.diagLoading = true;
+    modal.diagError = undefined;
+    modal.diagCopied = false;
+    render();
+    try {
+      const data = await invoke<DiagnosticLogSnapshot>("get_diagnostic_logs");
+      if (modal.kind === "settings") {
+        modal.diagData = data;
+      }
+    } catch (err) {
+      if (modal.kind === "settings") {
+        modal.diagError = String(err);
+      }
+    } finally {
+      if (modal.kind === "settings") {
+        modal.diagLoading = false;
+        render();
+      }
+    }
+  };
+
+  document.querySelector("#modal-toggle-diag-btn")?.addEventListener("click", () => {
+    if (modal.kind !== "settings") return;
+    modal.diagOpen = !modal.diagOpen;
+    if (modal.diagOpen) {
+      void fetchDiagnosticLogsForModal();
+    } else {
+      render();
+    }
+  });
+
+  document.querySelector("#modal-refresh-diag-btn")?.addEventListener("click", () => {
+    if (modal.kind !== "settings") return;
+    void fetchDiagnosticLogsForModal();
+  });
+
+  document.querySelector("#modal-copy-diag-btn")?.addEventListener("click", async () => {
+    if (modal.kind !== "settings" || !modal.diagData?.plainText) return;
+    const text = modal.diagData.plainText;
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied && modal.kind === "settings") {
+      modal.diagCopied = true;
+      render();
+    }
+  });
+
   document.querySelector<HTMLInputElement>("#modal-sync-interval-input")?.addEventListener("input", (ev) => {
     if (modal.kind === "settings") {
       const parsed = Number.parseInt((ev.currentTarget as HTMLInputElement).value, 10);
@@ -14644,6 +14925,32 @@ async function bootstrap(): Promise<void> {
     void navigateNotificationTarget(event.payload);
   });
 
+  await listen<RoomMessage>("room:message_created", (event) => {
+    const msg = event.payload;
+    upsertRoomMessage(msg);
+    if (snapshot?.activeGroupId === msg.roomId && viewMode === "groups") {
+      rerenderPreservingScroll();
+    }
+  });
+
+  await listen<RoomMessageDeltaEvent>("room:message_delta", (event) => {
+    patchStreamingMessageDom(event.payload);
+  });
+
+  await listen<RoomMessage>("room:message_finalized", (event) => {
+    const msg = event.payload;
+    upsertRoomMessage(msg);
+    if (snapshot?.activeGroupId === msg.roomId && viewMode === "groups") {
+      rerenderPreservingScroll();
+    }
+  });
+
+  await listen("room:resumed", () => {
+    if (snapshot?.activeGroupId) {
+      void syncRoomMessages(snapshot.activeGroupId, false);
+    }
+  });
+
   await listen<AiReplyNotificationPayload>("ai-reply-notify", (event) => {
     const p = event.payload;
     const isFocused = document.hasFocus();
@@ -14862,6 +15169,14 @@ async function bootstrap(): Promise<void> {
   applyTheme();
   await syncNativeLanguage();
   syncViewModeFromSnapshot(snapshot);
+  if (snapshot.activeGroupId) {
+    await syncRoomMessages(snapshot.activeGroupId, true);
+  }
+  for (const g of snapshot.groupChats) {
+    if (g.id !== snapshot.activeGroupId) {
+      void syncRoomMessages(g.id, true);
+    }
+  }
   if (isMobilePlatform(snapshot.platform)) {
     const syncIosViewport = () => {
       const vv = window.visualViewport;
@@ -14935,11 +15250,20 @@ async function bootstrap(): Promise<void> {
       if (modal.kind === "none" || next.accounts.length !== prevCount) {
         rerenderPreservingScroll();
       }
+      if (next.activeGroupId) {
+        void syncRoomMessages(next.activeGroupId, false);
+      }
     } catch {
     } finally {
       resumeSyncInFlight = false;
     }
   };
+
+  window.addEventListener("pageshow", () => {
+    if (snapshot?.activeGroupId) {
+      void syncRoomMessages(snapshot.activeGroupId, false);
+    }
+  });
 
   window.addEventListener("focus", () => {
     if (clearUnreadForActiveSelection(snapshot)) {

@@ -521,6 +521,55 @@ export interface WebDavPushResult {
   sizeBytes: number;
 }
 
+export type RoomMessageStatus = "streaming" | "final" | "failed" | "cancelled";
+
+export interface RoomMessage {
+  id: string;
+  roomId: string;
+  seq: number;
+  turnId: string;
+  clientDedupeKey?: string | null;
+  senderType: "human" | "ai" | "system" | string;
+  senderId: string;
+  senderName: string;
+  msgType: string;
+  contentText: string;
+  replyToId?: string | null;
+  mentions: string[];
+  status: RoomMessageStatus;
+  errorDetail?: string | null;
+  isPinned: boolean;
+  createdAt: string;
+}
+
+export interface RoomMessageDeltaEvent {
+  id: string;
+  roomId: string;
+  seq: number;
+  fullText: string;
+}
+
+export interface DiagLogEntry {
+  ts: string;
+  level: string;
+  category: string;
+  message: string;
+}
+
+export interface DbHealthStatus {
+  journalMode: string;
+  busyTimeoutMs: number;
+  totalMessages: number;
+  totalSharedMemory: number;
+  dbPath: string;
+}
+
+export interface DiagnosticLogSnapshot {
+  dbStatus: DbHealthStatus;
+  entries: DiagLogEntry[];
+  plainText: string;
+}
+
 export interface CommunityQrInfo {
   title: string;
   subtitle: string;

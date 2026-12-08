@@ -104,6 +104,16 @@ jobs:
         with:
           workspaces: ./src-tauri -> target
       - run: npm ci
+      - name: Frontend typecheck (CI gate)
+        run: npm run typecheck
+      - name: Build frontend dist for Rust tests
+        run: npm run build
+      - name: Install Linux dependencies for cargo test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - name: Run Rust unit tests (CI gate)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib -- --nocapture
       - run: npm run tauri -- android init --ci --skip-targets-install
       - name: Configure stable Android 15 targetSdk
         run: |

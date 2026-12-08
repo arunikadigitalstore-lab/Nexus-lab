@@ -1,3 +1,5 @@
+mod chat_db;
+mod diag_log;
 mod group_transport;
 mod platform;
 mod protocol_client;
@@ -13,6 +15,7 @@ mod singbox_sidecar;
 mod site_adapters;
 mod storage;
 mod sync_bundle;
+mod transcript_builder;
 mod updater;
 
 use platform::ProxyTestResult;
@@ -1701,6 +1704,48 @@ async fn reset_group_thread_binding(
 }
 
 #[tauri::command]
+async fn send_message(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  room_id: String,
+  content_text: String,
+  client_dedupe_key: Option<String>,
+  reply_to_id: Option<String>,
+  target_members: Option<Vec<AccountKey>>,
+) -> Result<chat_db::RoomMessage, String> {
+  if webview.label() != "manager" {
+    return Err("Aksi ini hanya tersedia dari halaman utama".to_string());
+  }
+  mgr
+    .send_message(
+      &app,
+      room_id,
+      content_text,
+      client_dedupe_key,
+      reply_to_id,
+      target_members,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn get_messages_since(
+  mgr: State<'_, Arc<SessionManager>>,
+  room_id: String,
+  last_seq: i64,
+) -> Result<Vec<chat_db::RoomMessage>, String> {
+  mgr.get_messages_since(&room_id, last_seq)
+}
+
+#[tauri::command]
+async fn get_diagnostic_logs(
+  mgr: State<'_, Arc<SessionManager>>,
+) -> Result<diag_log::DiagnosticLogSnapshot, String> {
+  Ok(mgr.get_diagnostic_logs())
+}
+
+#[tauri::command]
 async fn stop_group_discussion(
   mgr: State<'_, Arc<SessionManager>>,
   app: AppHandle,
@@ -2247,6 +2292,9 @@ pub fn run() {
       delete_external_agent,
       update_group_workflow,
       reset_group_thread_binding,
+      send_message,
+      get_messages_since,
+      get_diagnostic_logs,
       stop_group_discussion,
       shared_memory_add,
       shared_memory_delete,
@@ -2295,7 +2343,10 @@ pub fn run() {
       }
       #[cfg(mobile)]
       if let tauri::RunEvent::Resumed = event {
+        use tauri::Emitter;
+        let _ = app_handle.emit("room:resumed", ());
         if let Some(mgr) = app_handle.try_state::<Arc<SessionManager>>() {
+          mgr.log_lifecycle_resumed();
           mgr.trigger_cloud_pull_on_resume(app_handle, 60_000);
         }
       }
