@@ -1,6 +1,6 @@
 [package]
 name = "multi-agent-account-manager"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.85"
 
@@ -22,6 +22,7 @@ url = "2"
 uuid = { version = "1", features = ["v4", "v7"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+flate2 = "1"
 sha2 = "0.10"
 aes-gcm = "0.10"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }

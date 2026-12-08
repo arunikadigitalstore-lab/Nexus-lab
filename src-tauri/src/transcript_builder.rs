@@ -1,24 +1,56 @@
+use crate::attachments::read_attachment_as_data_url;
 use crate::chat_db::{ChatDb, RoomMessage};
 use crate::group_transport::{build_openai_endpoint, extract_openai_sse_delta};
 use crate::storage::{ExternalAgentRecord, WorkspaceTask};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenAiChatMessage {
   pub role: String,
   pub content: String,
+  #[serde(skip)]
+  pub image_data_urls: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+impl OpenAiChatMessage {
+  pub fn to_api_value(&self) -> Value {
+    if self.image_data_urls.is_empty() {
+      serde_json::json!({
+        "role": self.role,
+        "content": self.content
+      })
+    } else {
+      let mut parts = vec![serde_json::json!({
+        "type": "text",
+        "text": self.content
+      })];
+      for url in &self.image_data_urls {
+        parts.push(serde_json::json!({
+          "type": "image_url",
+          "image_url": { "url": url }
+        }));
+      }
+      serde_json::json!({
+        "role": self.role,
+        "content": parts
+      })
+    }
+  }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct TranscriptTargetInfo {
   pub sender_id: String,
   pub name: String,
   pub role_hint: Option<String>,
   pub peer_names: Vec<String>,
   pub shared_context: String,
+  pub supports_vision: bool,
+  pub app_data_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -148,16 +180,18 @@ impl BuiltTranscript {
     messages.push(OpenAiChatMessage {
       role: "system".to_string(),
       content: system_prompt.clone(),
+      image_data_urls: Vec::new(),
     });
 
-    for m in &recent {
-      if m.content_text.trim().is_empty() {
+    for (idx, m) in recent.iter().enumerate() {
+      if m.content_text.trim().is_empty() && m.attachments.is_empty() {
         continue;
       }
       if m.sender_type == "ai" && m.sender_id == target.sender_id {
         messages.push(OpenAiChatMessage {
           role: "assistant".to_string(),
           content: m.content_text.clone(),
+          image_data_urls: Vec::new(),
         });
       } else {
         let mut body = String::new();
@@ -174,10 +208,55 @@ impl BuiltTranscript {
             ));
           }
         }
-        body.push_str(&format!("[{} | #{}]: {}", m.sender_name, m.seq, m.content_text));
+        let formatted_content = if m.msg_type == "poll" {
+          if let Ok(v) = serde_json::from_str::<Value>(&m.content_text) {
+            let q = v.get("question").and_then(|x| x.as_str()).unwrap_or("Voting");
+            let opts = v
+              .get("options")
+              .and_then(|x| x.as_array())
+              .map(|arr| {
+                arr
+                  .iter()
+                  .filter_map(|o| o.as_str())
+                  .collect::<Vec<_>>()
+                  .join(" | ")
+              })
+              .unwrap_or_default();
+            format!("[Voting: {q}] Opsi: {opts}")
+          } else {
+            m.content_text.clone()
+          }
+        } else {
+          m.content_text.clone()
+        };
+        body.push_str(&format!("[{} | #{}]: {}", m.sender_name, m.seq, formatted_content));
+
+        let mut image_urls = Vec::new();
+        let attach_vision = target.supports_vision && idx + 3 >= recent.len();
+        for att in &m.attachments {
+          body.push_str(&format!("\n[Lampiran {}: {}]", att.kind, att.file_name));
+          if let Some(ref extracted) = att.extracted_text {
+            let clipped = clip_unicode(extracted, 3000);
+            body.push_str(&format!("\n[Isi Dokumen/Transkrip]: {clipped}"));
+          } else if att.kind == "image" {
+            if attach_vision {
+              if let Some(ref dir) = target.app_data_dir {
+                if let Ok(url) =
+                  read_attachment_as_data_url(dir, &att.local_rel_path, &att.mime_type)
+                {
+                  image_urls.push(url);
+                }
+              }
+            } else if !target.supports_vision {
+              body.push_str(" (catatan: gambar terlampir, model ini hanya memproses teks)");
+            }
+          }
+        }
+
         messages.push(OpenAiChatMessage {
           role: "user".to_string(),
           content: body,
+          image_data_urls: image_urls,
         });
       }
     }
@@ -239,10 +318,11 @@ where
     Err(e) => return OpenAiTurnOutcome::Failed(format!("Gagal inisialisasi HTTP client: {e}")),
   };
 
+  let api_messages: Vec<Value> = messages.iter().map(OpenAiChatMessage::to_api_value).collect();
   let body = serde_json::json!({
     "model": agent.model,
     "stream": true,
-    "messages": messages,
+    "messages": api_messages,
   });
   let body_bytes = match serde_json::to_vec(&body) {
     Ok(b) => b,
@@ -471,6 +551,7 @@ mod tests {
         role_hint: None,
         peer_names: vec!["Aira".into(), "Yuna".into()],
         shared_context: String::new(),
+        ..Default::default()
       },
     )
     .unwrap();
@@ -535,6 +616,7 @@ mod tests {
         role_hint: Some("Arsitek Backend".into()),
         peer_names: vec!["Aira".into(), "Yuna".into(), "YoonJung".into(), "Oneday".into()],
         shared_context: "Fokus Android 15".into(),
+        ..Default::default()
       },
     )
     .unwrap();
@@ -608,6 +690,7 @@ mod tests {
         role_hint: None,
         peer_names: vec![],
         shared_context: String::new(),
+        ..Default::default()
       },
     )
     .unwrap();
@@ -653,6 +736,7 @@ mod tests {
         role_hint: None,
         peer_names: vec!["Dara".into(), "Aira".into(), "Yuna".into()],
         shared_context: String::new(),
+        ..Default::default()
       },
     )
     .unwrap();
@@ -672,5 +756,67 @@ mod tests {
     assert!(single_turn.contains("[Aira | #3]: Angka saya 772"));
     assert!(single_turn.contains("[Yuna | #4]: Angka saya 905"));
     assert!(single_turn.contains("[Owner | #5]: @Oneday sebutkan ketiga angka tadi"));
+  }
+
+  #[test]
+  fn transcript_builder_handles_vision_vs_text_only_and_extracted_doc() {
+    let tmp = std::env::temp_dir().join(format!("nexus-tb-vis-{}", uuid::Uuid::new_v4()));
+    let img = crate::attachments::save_attachment_bytes(&tmp, "foto.png", "image/png", b"\x89PNG\r\n\x1a\n").unwrap();
+    let doc = crate::attachments::save_attachment_bytes(&tmp, "doc.txt", "text/plain", b"Baris dokumen penting").unwrap();
+
+    let db = ChatDb::open_in_memory().unwrap();
+    db.insert_attachment(&img).unwrap();
+    db.insert_attachment(&doc).unwrap();
+    let (h, _) = db
+      .insert_message(NewMessageParams {
+        room_id: "r-vis".into(),
+        turn_id: "t1".into(),
+        client_dedupe_key: None,
+        sender_type: "human".into(),
+        sender_id: "owner".into(),
+        sender_name: "Owner".into(),
+        msg_type: "text".into(),
+        content_text: "Cek gambar dan dokumen ini".into(),
+        reply_to_id: None,
+        mentions: vec![],
+        status: "final".into(),
+        error_detail: None,
+      })
+      .unwrap();
+    db.link_attachments_to_message(&[img.id.clone(), doc.id.clone()], &h.id)
+      .unwrap();
+
+    let text_only = BuiltTranscript::build_from_db(
+      &db,
+      "r-vis",
+      &TranscriptTargetInfo {
+        sender_id: "api:text".into(),
+        name: "TextBot".into(),
+        supports_vision: false,
+        app_data_dir: Some(tmp.clone()),
+        ..Default::default()
+      },
+    )
+    .unwrap();
+    assert!(text_only.messages[1].image_data_urls.is_empty());
+    assert!(text_only.messages[1].content.contains("Baris dokumen penting"));
+    assert!(text_only.messages[1].content.contains("hanya memproses teks"));
+
+    let vision = BuiltTranscript::build_from_db(
+      &db,
+      "r-vis",
+      &TranscriptTargetInfo {
+        sender_id: "api:vis".into(),
+        name: "VisionBot".into(),
+        supports_vision: true,
+        app_data_dir: Some(tmp.clone()),
+        ..Default::default()
+      },
+    )
+    .unwrap();
+    assert_eq!(vision.messages[1].image_data_urls.len(), 1);
+    assert!(vision.messages[1].to_api_value()["content"].is_array());
+
+    let _ = std::fs::remove_dir_all(&tmp);
   }
 }

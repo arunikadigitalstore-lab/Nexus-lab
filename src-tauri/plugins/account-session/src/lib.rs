@@ -490,3 +490,102 @@ pub async fn download_and_install_apk(
     .await
     .map_err(|e| e.to_string())
 }
+
+#[cfg(target_os = "android")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidAudioPermissionResponse {
+  pub granted: bool,
+  pub requested: bool,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidVoiceRecordResponse {
+  pub ok: bool,
+  pub file_name: String,
+  pub mime_type: String,
+  pub base64_data: String,
+  pub duration_ms: u64,
+  pub size_bytes: usize,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AndroidOkResponse {
+  pub ok: bool,
+}
+
+#[cfg(target_os = "android")]
+pub async fn speak_tts(app: &AppHandle, text: &str, language: Option<&str>) -> Result<(), String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  let _: AndroidOkResponse = bridge
+    .0
+    .run_mobile_plugin_async(
+      "speakTts",
+      serde_json::json!({
+        "text": text,
+        "language": language,
+      }),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+  Ok(())
+}
+
+#[cfg(target_os = "android")]
+pub async fn stop_tts(app: &AppHandle) -> Result<(), String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  let _: AndroidOkResponse = bridge
+    .0
+    .run_mobile_plugin_async("stopTts", serde_json::json!({}))
+    .await
+    .map_err(|e| e.to_string())?;
+  Ok(())
+}
+
+#[cfg(target_os = "android")]
+pub async fn ensure_record_audio_permission(
+  app: &AppHandle,
+) -> Result<AndroidAudioPermissionResponse, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async("ensureRecordAudioPermission", serde_json::json!({}))
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+pub async fn start_voice_recording(app: &AppHandle) -> Result<(), String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  let _: serde_json::Value = bridge
+    .0
+    .run_mobile_plugin_async("startVoiceRecording", serde_json::json!({}))
+    .await
+    .map_err(|e| e.to_string())?;
+  Ok(())
+}
+
+#[cfg(target_os = "android")]
+pub async fn stop_voice_recording(app: &AppHandle) -> Result<AndroidVoiceRecordResponse, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async("stopVoiceRecording", serde_json::json!({}))
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+pub async fn cancel_voice_recording(app: &AppHandle) -> Result<(), String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  let _: AndroidOkResponse = bridge
+    .0
+    .run_mobile_plugin_async("cancelVoiceRecording", serde_json::json!({}))
+    .await
+    .map_err(|e| e.to_string())?;
+  Ok(())
+}

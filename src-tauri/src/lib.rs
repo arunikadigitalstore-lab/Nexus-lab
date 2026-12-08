@@ -1,6 +1,9 @@
+mod attachments;
 mod chat_db;
 mod diag_log;
 mod group_transport;
+mod llm_adapter;
+mod mention_engine;
 mod platform;
 mod protocol_client;
 mod protocol_cue;
@@ -20,7 +23,8 @@ mod updater;
 
 use platform::ProxyTestResult;
 use session_manager::{
-  ImportSyncBundleResponse, ManagerSnapshot, ScanQrResult, SessionManager, APP_TITLE,
+  ImportSyncBundleResponse, ManagerSnapshot, ScanQrResult, SessionManager,
+  SummarizeDiscussionResult, APP_TITLE,
 };
 use site_adapters::SiteAdaptersSnapshot;
 use storage::{
@@ -1713,6 +1717,8 @@ async fn send_message(
   client_dedupe_key: Option<String>,
   reply_to_id: Option<String>,
   target_members: Option<Vec<AccountKey>>,
+  attachment_ids: Option<Vec<String>>,
+  msg_type: Option<String>,
 ) -> Result<chat_db::RoomMessage, String> {
   if webview.label() != "manager" {
     return Err("Aksi ini hanya tersedia dari halaman utama".to_string());
@@ -1725,7 +1731,26 @@ async fn send_message(
       client_dedupe_key,
       reply_to_id,
       target_members,
+      attachment_ids,
+      msg_type,
     )
+    .await
+}
+
+#[tauri::command]
+async fn continue_cascade_turn(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  room_id: String,
+  sender_id: String,
+  reply_to_id: String,
+) -> Result<(), String> {
+  if webview.label() != "manager" {
+    return Err("Aksi ini hanya tersedia dari halaman utama".to_string());
+  }
+  mgr
+    .continue_cascade_turn(&app, room_id, sender_id, reply_to_id)
     .await
 }
 
@@ -1736,6 +1761,275 @@ async fn get_messages_since(
   last_seq: i64,
 ) -> Result<Vec<chat_db::RoomMessage>, String> {
   mgr.get_messages_since(&room_id, last_seq)
+}
+
+#[tauri::command]
+async fn get_room_messages_page(
+  mgr: State<'_, Arc<SessionManager>>,
+  room_id: String,
+  before_seq: Option<i64>,
+  limit: Option<usize>,
+) -> Result<chat_db::RoomMessagesPage, String> {
+  mgr.get_room_messages_page(&room_id, before_seq, limit.unwrap_or(50))
+}
+
+#[tauri::command]
+async fn search_room_messages(
+  mgr: State<'_, Arc<SessionManager>>,
+  room_id: String,
+  query: String,
+  limit: Option<usize>,
+) -> Result<Vec<chat_db::RoomMessage>, String> {
+  mgr.search_room_messages(&room_id, &query, limit.unwrap_or(30))
+}
+
+#[tauri::command]
+async fn get_room_policy(
+  mgr: State<'_, Arc<SessionManager>>,
+  room_id: String,
+) -> Result<chat_db::RoomPolicyConfig, String> {
+  mgr.get_room_policy(&room_id)
+}
+
+#[tauri::command]
+async fn set_room_policy(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  room_id: String,
+  policy: String,
+  debate_mode: bool,
+) -> Result<chat_db::RoomPolicyConfig, String> {
+  if webview.label() != "manager" {
+    return Err("Aksi ini hanya tersedia dari halaman utama".to_string());
+  }
+  mgr.set_room_policy(&app, room_id, policy, debate_mode).await
+}
+
+#[tauri::command]
+async fn toggle_message_reaction(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  room_id: String,
+  message_id: String,
+  actor_id: Option<String>,
+  emoji: String,
+) -> Result<chat_db::RoomMessage, String> {
+  if webview.label() != "manager" {
+    return Err("Aksi ini hanya tersedia dari halaman utama".to_string());
+  }
+  mgr.toggle_message_reaction(
+    &app,
+    &room_id,
+    &message_id,
+    actor_id.as_deref().unwrap_or("owner"),
+    &emoji,
+  )
+}
+
+#[tauri::command]
+async fn set_message_pinned(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  room_id: String,
+  message_id: String,
+  pinned: bool,
+) -> Result<chat_db::RoomMessage, String> {
+  if webview.label() != "manager" {
+    return Err("Aksi ini hanya tersedia dari halaman utama".to_string());
+  }
+  mgr.set_message_pinned(&app, &room_id, &message_id, pinned)
+}
+
+#[tauri::command]
+async fn save_room_attachment(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  file_name: String,
+  mime_type: String,
+  base64_data: String,
+) -> Result<attachments::SavedAttachmentRow, String> {
+  if webview.label() != "manager" {
+    return Err("Aksi ini hanya tersedia dari halaman utama".to_string());
+  }
+  mgr
+    .save_room_attachment(file_name, mime_type, base64_data)
+    .await
+}
+
+#[tauri::command]
+async fn read_room_attachment_data_url(
+  mgr: State<'_, Arc<SessionManager>>,
+  attachment_id: String,
+) -> Result<String, String> {
+  mgr.read_room_attachment_data_url(attachment_id).await
+}
+
+#[tauri::command]
+async fn list_room_attachments(
+  mgr: State<'_, Arc<SessionManager>>,
+  room_id: String,
+) -> Result<Vec<attachments::SavedAttachmentRow>, String> {
+  mgr.list_room_attachments(&room_id)
+}
+
+#[tauri::command]
+async fn create_room_poll(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  room_id: String,
+  question: String,
+  options: Vec<String>,
+) -> Result<chat_db::RoomMessage, String> {
+  if webview.label() != "manager" {
+    return Err("Aksi ini hanya tersedia dari halaman utama".to_string());
+  }
+  mgr.create_room_poll(&app, &room_id, question, options)
+}
+
+#[tauri::command]
+async fn vote_room_poll(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  room_id: String,
+  message_id: String,
+  option_index: i64,
+) -> Result<chat_db::RoomMessage, String> {
+  if webview.label() != "manager" {
+    return Err("Aksi ini hanya tersedia dari halaman utama".to_string());
+  }
+  mgr.vote_room_poll(&app, &room_id, &message_id, option_index)
+}
+
+#[tauri::command]
+async fn summarize_discussion_to_tasks(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  room_id: String,
+) -> Result<SummarizeDiscussionResult, String> {
+  if webview.label() != "manager" {
+    return Err("Aksi ini hanya tersedia dari halaman utama".to_string());
+  }
+  mgr.summarize_discussion_to_tasks(&app, room_id).await
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioPermissionDto {
+  granted: bool,
+  requested: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceRecordDto {
+  file_name: String,
+  mime_type: String,
+  base64_data: String,
+  duration_ms: u64,
+  size_bytes: usize,
+}
+
+#[tauri::command]
+async fn speak_tts(
+  app: AppHandle,
+  text: String,
+  language: Option<String>,
+) -> Result<bool, String> {
+  #[cfg(target_os = "android")]
+  {
+    tauri_plugin_account_session::speak_tts(&app, &text, language.as_deref()).await?;
+    Ok(true)
+  }
+  #[cfg(not(target_os = "android"))]
+  {
+    let _ = (app, text, language);
+    Ok(false)
+  }
+}
+
+#[tauri::command]
+async fn stop_tts(app: AppHandle) -> Result<(), String> {
+  #[cfg(target_os = "android")]
+  {
+    tauri_plugin_account_session::stop_tts(&app).await
+  }
+  #[cfg(not(target_os = "android"))]
+  {
+    let _ = app;
+    Ok(())
+  }
+}
+
+#[tauri::command]
+async fn ensure_record_audio_permission(app: AppHandle) -> Result<AudioPermissionDto, String> {
+  #[cfg(target_os = "android")]
+  {
+    let res = tauri_plugin_account_session::ensure_record_audio_permission(&app).await?;
+    Ok(AudioPermissionDto {
+      granted: res.granted,
+      requested: res.requested,
+    })
+  }
+  #[cfg(not(target_os = "android"))]
+  {
+    let _ = app;
+    Ok(AudioPermissionDto {
+      granted: true,
+      requested: false,
+    })
+  }
+}
+
+#[tauri::command]
+async fn start_voice_recording(app: AppHandle) -> Result<(), String> {
+  #[cfg(target_os = "android")]
+  {
+    tauri_plugin_account_session::start_voice_recording(&app).await
+  }
+  #[cfg(not(target_os = "android"))]
+  {
+    let _ = app;
+    Err("desktop_use_mediarecorder".to_string())
+  }
+}
+
+#[tauri::command]
+async fn stop_voice_recording(app: AppHandle) -> Result<VoiceRecordDto, String> {
+  #[cfg(target_os = "android")]
+  {
+    let res = tauri_plugin_account_session::stop_voice_recording(&app).await?;
+    Ok(VoiceRecordDto {
+      file_name: res.file_name,
+      mime_type: res.mime_type,
+      base64_data: res.base64_data,
+      duration_ms: res.duration_ms,
+      size_bytes: res.size_bytes,
+    })
+  }
+  #[cfg(not(target_os = "android"))]
+  {
+    let _ = app;
+    Err("desktop_use_mediarecorder".to_string())
+  }
+}
+
+#[tauri::command]
+async fn cancel_voice_recording(app: AppHandle) -> Result<(), String> {
+  #[cfg(target_os = "android")]
+  {
+    tauri_plugin_account_session::cancel_voice_recording(&app).await
+  }
+  #[cfg(not(target_os = "android"))]
+  {
+    let _ = app;
+    Ok(())
+  }
 }
 
 #[tauri::command]
@@ -2293,7 +2587,26 @@ pub fn run() {
       update_group_workflow,
       reset_group_thread_binding,
       send_message,
+      continue_cascade_turn,
       get_messages_since,
+      get_room_messages_page,
+      search_room_messages,
+      get_room_policy,
+      set_room_policy,
+      toggle_message_reaction,
+      set_message_pinned,
+      save_room_attachment,
+      read_room_attachment_data_url,
+      list_room_attachments,
+      create_room_poll,
+      vote_room_poll,
+      summarize_discussion_to_tasks,
+      speak_tts,
+      stop_tts,
+      ensure_record_audio_permission,
+      start_voice_recording,
+      stop_voice_recording,
+      cancel_voice_recording,
       get_diagnostic_logs,
       stop_group_discussion,
       shared_memory_add,

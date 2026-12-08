@@ -1,3 +1,4 @@
+use crate::attachments::SavedAttachmentRow;
 use crate::diag_log::DbHealthStatus;
 use crate::providers::ProviderId;
 use crate::storage::{
@@ -7,11 +8,42 @@ use crate::storage::{
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 use uuid::Uuid;
 
 pub const MAX_SHARED_MEMORY_PER_ROOM: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageReactionSummary {
+  pub emoji: String,
+  pub count: i64,
+  pub reacted_by_me: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PollVoteRow {
+  pub voter_id: String,
+  pub option_index: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomPolicyConfig {
+  pub room_id: String,
+  pub policy: String,
+  pub debate_mode: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomMessagesPage {
+  pub messages: Vec<RoomMessage>,
+  pub has_older: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +68,12 @@ pub struct RoomMessage {
   pub error_detail: Option<String>,
   pub is_pinned: bool,
   pub created_at: String,
+  #[serde(default)]
+  pub attachments: Vec<SavedAttachmentRow>,
+  #[serde(default)]
+  pub reactions: Vec<MessageReactionSummary>,
+  #[serde(default)]
+  pub poll_votes: Vec<PollVoteRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,7 +157,128 @@ fn row_to_room_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<RoomMessage>
     error_detail: row.get(13)?,
     is_pinned: pinned_int != 0,
     created_at: row.get(15)?,
+    attachments: Vec::new(),
+    reactions: Vec::new(),
+    poll_votes: Vec::new(),
   })
+}
+
+fn hydrate_messages_conn(conn: &Connection, msgs: &mut [RoomMessage]) -> Result<(), String> {
+  if msgs.is_empty() {
+    return Ok(());
+  }
+  let mut idx_by_id: HashMap<String, usize> = HashMap::with_capacity(msgs.len());
+  for (i, m) in msgs.iter().enumerate() {
+    idx_by_id.insert(m.id.clone(), i);
+  }
+
+  // Hydrate attachments
+  let mut att_stmt = conn
+    .prepare(
+      "SELECT id, message_id, kind, file_name, mime_type, local_rel_path, size_bytes, sha256, extracted_text
+       FROM message_attachments
+       WHERE message_id != ''",
+    )
+    .map_err(|e| format!("Gagal menyiapkan kueri lampiran: {e}"))?;
+  let att_rows = att_stmt
+    .query_map([], |r| {
+      Ok(SavedAttachmentRow {
+        id: r.get(0)?,
+        message_id: Some(r.get::<_, String>(1)?),
+        kind: r.get(2)?,
+        file_name: r.get(3)?,
+        mime_type: r.get(4)?,
+        local_rel_path: r.get(5)?,
+        size_bytes: r.get(6)?,
+        sha256: r.get(7)?,
+        extracted_text: r.get(8)?,
+      })
+    })
+    .map_err(|e| format!("Gagal membaca lampiran SQLite: {e}"))?;
+  for att in att_rows.flatten() {
+    if let Some(ref mid) = att.message_id {
+      if let Some(&pos) = idx_by_id.get(mid) {
+        msgs[pos].attachments.push(att);
+      }
+    }
+  }
+
+  // Hydrate reactions grouped by (message_id, emoji)
+  let mut react_stmt = conn
+    .prepare("SELECT message_id, actor_id, emoji FROM message_reactions")
+    .map_err(|e| format!("Gagal menyiapkan kueri reaksi: {e}"))?;
+  let react_rows = react_stmt
+    .query_map([], |r| {
+      Ok((
+        r.get::<_, String>(0)?,
+        r.get::<_, String>(1)?,
+        r.get::<_, String>(2)?,
+      ))
+    })
+    .map_err(|e| format!("Gagal membaca reaksi SQLite: {e}"))?;
+  let mut react_map: HashMap<(String, String), (i64, bool)> = HashMap::new();
+  for row in react_rows.flatten() {
+    let (mid, actor, emoji) = row;
+    if !idx_by_id.contains_key(&mid) {
+      continue;
+    }
+    let entry = react_map.entry((mid, emoji)).or_insert((0, false));
+    entry.0 += 1;
+    if actor == "owner" {
+      entry.1 = true;
+    }
+  }
+  for ((mid, emoji), (count, reacted_by_me)) in react_map {
+    if let Some(&pos) = idx_by_id.get(&mid) {
+      msgs[pos].reactions.push(MessageReactionSummary {
+        emoji,
+        count,
+        reacted_by_me,
+      });
+    }
+  }
+  for m in msgs.iter_mut() {
+    m.reactions.sort_by(|a, b| a.emoji.cmp(&b.emoji));
+  }
+
+  // Hydrate poll votes
+  let mut poll_stmt = conn
+    .prepare("SELECT message_id, voter_id, option_index FROM poll_votes")
+    .map_err(|e| format!("Gagal menyiapkan kueri poll_votes: {e}"))?;
+  let poll_rows = poll_stmt
+    .query_map([], |r| {
+      Ok((
+        r.get::<_, String>(0)?,
+        r.get::<_, String>(1)?,
+        r.get::<_, i64>(2)?,
+      ))
+    })
+    .map_err(|e| format!("Gagal membaca poll_votes SQLite: {e}"))?;
+  for row in poll_rows.flatten() {
+    let (mid, voter_id, option_index) = row;
+    if let Some(&pos) = idx_by_id.get(&mid) {
+      msgs[pos].poll_votes.push(PollVoteRow {
+        voter_id,
+        option_index,
+      });
+    }
+  }
+
+  Ok(())
+}
+
+fn load_single_hydrated_conn(conn: &Connection, id: &str) -> Result<Option<RoomMessage>, String> {
+  let sql = format!("SELECT {MESSAGE_SELECT_COLS} FROM messages WHERE id = ?1");
+  let Some(msg) = conn
+    .query_row(&sql, params![id], row_to_room_message)
+    .optional()
+    .map_err(|e| format!("Gagal membaca pesan SQLite: {e}"))?
+  else {
+    return Ok(None);
+  };
+  let mut vec = vec![msg];
+  hydrate_messages_conn(conn, &mut vec)?;
+  Ok(vec.into_iter().next())
 }
 
 fn row_to_shared_memory(row: &rusqlite::Row<'_>) -> rusqlite::Result<SharedMemoryRow> {
@@ -250,7 +409,21 @@ impl ChatDb {
            created_at_ms INTEGER NOT NULL
          );
          CREATE INDEX IF NOT EXISTS idx_workspace_comments_task
-           ON workspace_task_comments(task_id, created_at_ms);",
+           ON workspace_task_comments(task_id, created_at_ms);
+
+         CREATE TABLE IF NOT EXISTS room_settings (
+           room_id TEXT PRIMARY KEY,
+           policy TEXT NOT NULL DEFAULT 'open',
+           debate_mode INTEGER NOT NULL DEFAULT 0
+         );
+
+         CREATE TABLE IF NOT EXISTS poll_votes (
+           message_id TEXT NOT NULL,
+           voter_id TEXT NOT NULL,
+           option_index INTEGER NOT NULL,
+           created_at TEXT NOT NULL,
+           PRIMARY KEY (message_id, voter_id)
+         );",
       )
       .map_err(|e| format!("Gagal inisialisasi skema SQLite: {e}"))?;
 
@@ -403,6 +576,9 @@ impl ChatDb {
         error_detail: params.error_detail,
         is_pinned: false,
         created_at,
+        attachments: Vec::new(),
+        reactions: Vec::new(),
+        poll_votes: Vec::new(),
       },
       false,
     ))
@@ -439,11 +615,7 @@ impl ChatDb {
     if changed == 0 {
       return Ok(None);
     }
-    let sql = format!("SELECT {MESSAGE_SELECT_COLS} FROM messages WHERE id = ?1");
-    conn
-      .query_row(&sql, params![id], row_to_room_message)
-      .optional()
-      .map_err(|e| format!("Gagal membaca pesan final SQLite: {e}"))
+    load_single_hydrated_conn(&conn, id)
   }
 
   pub fn fail_message(
@@ -474,11 +646,7 @@ impl ChatDb {
     if changed == 0 {
       return Ok(None);
     }
-    let sql = format!("SELECT {MESSAGE_SELECT_COLS} FROM messages WHERE id = ?1");
-    conn
-      .query_row(&sql, params![id], row_to_room_message)
-      .optional()
-      .map_err(|e| format!("Gagal membaca pesan gagal SQLite: {e}"))
+    load_single_hydrated_conn(&conn, id)
   }
 
   pub fn cancel_message(
@@ -509,11 +677,7 @@ impl ChatDb {
     if changed == 0 {
       return Ok(None);
     }
-    let sql = format!("SELECT {MESSAGE_SELECT_COLS} FROM messages WHERE id = ?1");
-    conn
-      .query_row(&sql, params![id], row_to_room_message)
-      .optional()
-      .map_err(|e| format!("Gagal membaca pesan batal SQLite: {e}"))
+    load_single_hydrated_conn(&conn, id)
   }
 
   /// Transitions a failed/cancelled AI message back to streaming for retry. Never touches 'final' rows.
@@ -537,11 +701,7 @@ impl ChatDb {
     if changed == 0 {
       return Ok(None);
     }
-    let sql = format!("SELECT {MESSAGE_SELECT_COLS} FROM messages WHERE id = ?1");
-    conn
-      .query_row(&sql, params![id], row_to_room_message)
-      .optional()
-      .map_err(|e| format!("Gagal membaca ulang pesan retry SQLite: {e}"))
+    load_single_hydrated_conn(&conn, id)
   }
 
   pub fn cancel_all_streaming_in_room(
@@ -636,6 +796,7 @@ impl ChatDb {
     for item in rows {
       out.push(item.map_err(|e| format!("Gagal parse baris pesan SQLite: {e}"))?);
     }
+    hydrate_messages_conn(&conn, &mut out)?;
     Ok(out)
   }
 
@@ -668,6 +829,7 @@ impl ChatDb {
     for item in rows {
       out.push(item.map_err(|e| format!("Gagal parse baris transkrip SQLite: {e}"))?);
     }
+    hydrate_messages_conn(&conn, &mut out)?;
     Ok(out)
   }
 
@@ -676,11 +838,379 @@ impl ChatDb {
       .conn
       .lock()
       .map_err(|_| "Kunci SQLite terkunci".to_string())?;
-    let sql = format!("SELECT {MESSAGE_SELECT_COLS} FROM messages WHERE id = ?1");
-    conn
-      .query_row(&sql, params![id], row_to_room_message)
+    load_single_hydrated_conn(&conn, id)
+  }
+
+  pub fn get_messages_page(
+    &self,
+    room_id: &str,
+    before_seq: Option<i64>,
+    limit: usize,
+  ) -> Result<RoomMessagesPage, String> {
+    let conn = self
+      .conn
+      .lock()
+      .map_err(|_| "Kunci SQLite terkunci".to_string())?;
+    let take_plus_one = (limit.clamp(1, 200) + 1) as i64;
+    let mut fetched = Vec::new();
+    if let Some(before) = before_seq {
+      let sql = format!(
+        "SELECT {MESSAGE_SELECT_COLS}
+         FROM messages
+         WHERE room_id = ?1 AND seq < ?2
+         ORDER BY seq DESC
+         LIMIT ?3"
+      );
+      let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("Gagal kueri paginasi SQLite: {e}"))?;
+      let rows = stmt
+        .query_map(params![room_id, before, take_plus_one], row_to_room_message)
+        .map_err(|e| format!("Gagal baca paginasi SQLite: {e}"))?;
+      for item in rows {
+        fetched.push(item.map_err(|e| format!("Gagal parse paginasi SQLite: {e}"))?);
+      }
+    } else {
+      let sql = format!(
+        "SELECT {MESSAGE_SELECT_COLS}
+         FROM messages
+         WHERE room_id = ?1
+         ORDER BY seq DESC
+         LIMIT ?2"
+      );
+      let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("Gagal kueri halaman terakhir SQLite: {e}"))?;
+      let rows = stmt
+        .query_map(params![room_id, take_plus_one], row_to_room_message)
+        .map_err(|e| format!("Gagal baca halaman terakhir SQLite: {e}"))?;
+      for item in rows {
+        fetched.push(item.map_err(|e| format!("Gagal parse halaman terakhir SQLite: {e}"))?);
+      }
+    }
+    let has_older = fetched.len() > limit.clamp(1, 200);
+    if has_older {
+      fetched.pop();
+    }
+    fetched.reverse();
+    hydrate_messages_conn(&conn, &mut fetched)?;
+    Ok(RoomMessagesPage {
+      messages: fetched,
+      has_older,
+    })
+  }
+
+  pub fn search_room_messages(
+    &self,
+    room_id: &str,
+    query: &str,
+    limit: usize,
+  ) -> Result<Vec<RoomMessage>, String> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+      return Ok(Vec::new());
+    }
+    let conn = self
+      .conn
+      .lock()
+      .map_err(|_| "Kunci SQLite terkunci".to_string())?;
+    let pattern = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
+    let sql = format!(
+      "SELECT {MESSAGE_SELECT_COLS}
+       FROM messages
+       WHERE room_id = ?1
+         AND (LOWER(content_text) LIKE ?2 ESCAPE '\\' OR LOWER(sender_name) LIKE ?2 ESCAPE '\\')
+       ORDER BY seq DESC
+       LIMIT ?3"
+    );
+    let mut stmt = conn
+      .prepare(&sql)
+      .map_err(|e| format!("Gagal kueri cari pesan SQLite: {e}"))?;
+    let rows = stmt
+      .query_map(params![room_id, &pattern, limit.clamp(1, 100) as i64], row_to_room_message)
+      .map_err(|e| format!("Gagal cari pesan SQLite: {e}"))?;
+    let mut out = Vec::new();
+    for item in rows {
+      out.push(item.map_err(|e| format!("Gagal parse hasil cari SQLite: {e}"))?);
+    }
+    out.reverse();
+    hydrate_messages_conn(&conn, &mut out)?;
+    Ok(out)
+  }
+
+  pub fn get_room_policy(&self, room_id: &str) -> Result<RoomPolicyConfig, String> {
+    let conn = self
+      .conn
+      .lock()
+      .map_err(|_| "Kunci SQLite terkunci".to_string())?;
+    let row = conn
+      .query_row(
+        "SELECT policy, debate_mode FROM room_settings WHERE room_id = ?1",
+        params![room_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+      )
       .optional()
-      .map_err(|e| format!("Gagal membaca pesan berdasarkan id SQLite: {e}"))
+      .map_err(|e| format!("Gagal membaca kebijakan grup: {e}"))?;
+    Ok(match row {
+      Some((policy, debate)) => RoomPolicyConfig {
+        room_id: room_id.to_string(),
+        policy,
+        debate_mode: debate != 0,
+      },
+      None => RoomPolicyConfig {
+        room_id: room_id.to_string(),
+        policy: "open".to_string(),
+        debate_mode: false,
+      },
+    })
+  }
+
+  pub fn set_room_policy(
+    &self,
+    room_id: &str,
+    policy: &str,
+    debate_mode: bool,
+  ) -> Result<RoomPolicyConfig, String> {
+    let norm_policy = if policy.trim().eq_ignore_ascii_case("mention_only")
+      || policy.trim().eq_ignore_ascii_case("mention")
+    {
+      "mention_only"
+    } else {
+      "open"
+    };
+    let conn = self
+      .conn
+      .lock()
+      .map_err(|_| "Kunci SQLite terkunci".to_string())?;
+    conn
+      .execute(
+        "INSERT INTO room_settings (room_id, policy, debate_mode)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(room_id) DO UPDATE SET policy = excluded.policy, debate_mode = excluded.debate_mode",
+        params![room_id, norm_policy, if debate_mode { 1i64 } else { 0i64 }],
+      )
+      .map_err(|e| format!("Gagal menyimpan kebijakan grup: {e}"))?;
+    Ok(RoomPolicyConfig {
+      room_id: room_id.to_string(),
+      policy: norm_policy.to_string(),
+      debate_mode,
+    })
+  }
+
+  pub fn toggle_reaction(
+    &self,
+    room_id: &str,
+    message_id: &str,
+    actor_id: &str,
+    emoji: &str,
+  ) -> Result<Option<RoomMessage>, String> {
+    let clean_emoji: String = emoji.trim().chars().take(16).collect();
+    if clean_emoji.is_empty() {
+      return Err("Emoji reaksi tidak valid".to_string());
+    }
+    let mut conn = self
+      .conn
+      .lock()
+      .map_err(|_| "Kunci SQLite terkunci".to_string())?;
+    let tx = conn
+      .transaction_with_behavior(TransactionBehavior::Immediate)
+      .map_err(|e| format!("Gagal transaksi reaksi: {e}"))?;
+    let belongs: Option<String> = tx
+      .query_row(
+        "SELECT id FROM messages WHERE id = ?1 AND room_id = ?2",
+        params![message_id, room_id],
+        |r| r.get(0),
+      )
+      .optional()
+      .map_err(|e| format!("Gagal memeriksa pesan reaksi: {e}"))?;
+    if belongs.is_none() {
+      return Ok(None);
+    }
+    let deleted = tx
+      .execute(
+        "DELETE FROM message_reactions WHERE message_id = ?1 AND actor_id = ?2 AND emoji = ?3",
+        params![message_id, actor_id, &clean_emoji],
+      )
+      .map_err(|e| format!("Gagal menghapus reaksi: {e}"))?;
+    if deleted == 0 {
+      tx.execute(
+        "INSERT INTO message_reactions (message_id, actor_id, emoji) VALUES (?1, ?2, ?3)",
+        params![message_id, actor_id, &clean_emoji],
+      )
+      .map_err(|e| format!("Gagal menambah reaksi: {e}"))?;
+    }
+    tx.commit()
+      .map_err(|e| format!("Gagal commit reaksi: {e}"))?;
+    load_single_hydrated_conn(&conn, message_id)
+  }
+
+  pub fn set_message_pinned(
+    &self,
+    room_id: &str,
+    message_id: &str,
+    pinned: bool,
+  ) -> Result<Option<RoomMessage>, String> {
+    let conn = self
+      .conn
+      .lock()
+      .map_err(|_| "Kunci SQLite terkunci".to_string())?;
+    let changed = conn
+      .execute(
+        "UPDATE messages SET is_pinned = ?1 WHERE id = ?2 AND room_id = ?3",
+        params![if pinned { 1i64 } else { 0i64 }, message_id, room_id],
+      )
+      .map_err(|e| format!("Gagal mengubah pin pesan: {e}"))?;
+    if changed == 0 {
+      return Ok(None);
+    }
+    load_single_hydrated_conn(&conn, message_id)
+  }
+
+  pub fn insert_attachment(&self, row: &SavedAttachmentRow) -> Result<(), String> {
+    let conn = self
+      .conn
+      .lock()
+      .map_err(|_| "Kunci SQLite terkunci".to_string())?;
+    conn
+      .execute(
+        "INSERT INTO message_attachments (
+           id, message_id, kind, file_name, mime_type, local_rel_path, size_bytes, sha256, extracted_text
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+          &row.id,
+          row.message_id.as_deref().unwrap_or(""),
+          &row.kind,
+          &row.file_name,
+          &row.mime_type,
+          &row.local_rel_path,
+          row.size_bytes,
+          &row.sha256,
+          &row.extracted_text,
+        ],
+      )
+      .map_err(|e| format!("Gagal menyimpan metadata lampiran: {e}"))?;
+    Ok(())
+  }
+
+  pub fn link_attachments_to_message(
+    &self,
+    attachment_ids: &[String],
+    message_id: &str,
+  ) -> Result<(), String> {
+    if attachment_ids.is_empty() {
+      return Ok(());
+    }
+    let mut conn = self
+      .conn
+      .lock()
+      .map_err(|_| "Kunci SQLite terkunci".to_string())?;
+    let tx = conn
+      .transaction_with_behavior(TransactionBehavior::Immediate)
+      .map_err(|e| format!("Gagal transaksi link lampiran: {e}"))?;
+    for aid in attachment_ids {
+      tx.execute(
+        "UPDATE message_attachments SET message_id = ?1 WHERE id = ?2 AND message_id = ''",
+        params![message_id, aid],
+      )
+      .map_err(|e| format!("Gagal menautkan lampiran: {e}"))?;
+    }
+    tx.commit()
+      .map_err(|e| format!("Gagal commit link lampiran: {e}"))?;
+    Ok(())
+  }
+
+  pub fn get_attachment_by_id(&self, id: &str) -> Result<Option<SavedAttachmentRow>, String> {
+    let conn = self
+      .conn
+      .lock()
+      .map_err(|_| "Kunci SQLite terkunci".to_string())?;
+    conn
+      .query_row(
+        "SELECT id, message_id, kind, file_name, mime_type, local_rel_path, size_bytes, sha256, extracted_text
+         FROM message_attachments WHERE id = ?1",
+        params![id],
+        |r| {
+          let mid: String = r.get(1)?;
+          Ok(SavedAttachmentRow {
+            id: r.get(0)?,
+            message_id: if mid.is_empty() { None } else { Some(mid) },
+            kind: r.get(2)?,
+            file_name: r.get(3)?,
+            mime_type: r.get(4)?,
+            local_rel_path: r.get(5)?,
+            size_bytes: r.get(6)?,
+            sha256: r.get(7)?,
+            extracted_text: r.get(8)?,
+          })
+        },
+      )
+      .optional()
+      .map_err(|e| format!("Gagal membaca metadata lampiran: {e}"))
+  }
+
+  pub fn list_room_attachments(&self, room_id: &str) -> Result<Vec<SavedAttachmentRow>, String> {
+    let conn = self
+      .conn
+      .lock()
+      .map_err(|_| "Kunci SQLite terkunci".to_string())?;
+    let mut stmt = conn
+      .prepare(
+        "SELECT a.id, a.message_id, a.kind, a.file_name, a.mime_type, a.local_rel_path, a.size_bytes, a.sha256, a.extracted_text
+         FROM message_attachments a
+         INNER JOIN messages m ON m.id = a.message_id
+         WHERE m.room_id = ?1
+         ORDER BY m.seq DESC",
+      )
+      .map_err(|e| format!("Gagal menyiapkan kueri daftar lampiran grup: {e}"))?;
+    let rows = stmt
+      .query_map(params![room_id], |r| {
+        Ok(SavedAttachmentRow {
+          id: r.get(0)?,
+          message_id: Some(r.get::<_, String>(1)?),
+          kind: r.get(2)?,
+          file_name: r.get(3)?,
+          mime_type: r.get(4)?,
+          local_rel_path: r.get(5)?,
+          size_bytes: r.get(6)?,
+          sha256: r.get(7)?,
+          extracted_text: r.get(8)?,
+        })
+      })
+      .map_err(|e| format!("Gagal membaca daftar lampiran grup: {e}"))?;
+    Ok(rows.filter_map(Result::ok).collect())
+  }
+
+  pub fn vote_poll(
+    &self,
+    room_id: &str,
+    message_id: &str,
+    voter_id: &str,
+    option_index: i64,
+  ) -> Result<Option<RoomMessage>, String> {
+    let conn = self
+      .conn
+      .lock()
+      .map_err(|_| "Kunci SQLite terkunci".to_string())?;
+    let msg_type: Option<String> = conn
+      .query_row(
+        "SELECT msg_type FROM messages WHERE id = ?1 AND room_id = ?2",
+        params![message_id, room_id],
+        |r| r.get(0),
+      )
+      .optional()
+      .map_err(|e| format!("Gagal memeriksa pesan voting: {e}"))?;
+    if msg_type.as_deref() != Some("poll") {
+      return Ok(None);
+    }
+    conn
+      .execute(
+        "INSERT INTO poll_votes (message_id, voter_id, option_index, created_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(message_id, voter_id) DO UPDATE SET option_index = excluded.option_index, created_at = excluded.created_at",
+        params![message_id, voter_id, option_index, utc_now_iso()],
+      )
+      .map_err(|e| format!("Gagal menyimpan suara voting: {e}"))?;
+    load_single_hydrated_conn(&conn, message_id)
   }
 
   pub fn clear_room_messages(&self, room_id: &str) -> Result<(), String> {
@@ -712,6 +1242,16 @@ impl ChatDb {
       params![room_id],
     )
     .map_err(|e| format!("Gagal hapus lampiran grup: {e}"))?;
+    tx.execute(
+      "DELETE FROM poll_votes WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?1)",
+      params![room_id],
+    )
+    .map_err(|e| format!("Gagal hapus voting grup: {e}"))?;
+    tx.execute(
+      "DELETE FROM room_settings WHERE room_id = ?1",
+      params![room_id],
+    )
+    .map_err(|e| format!("Gagal hapus pengaturan grup: {e}"))?;
     tx.execute("DELETE FROM messages WHERE room_id = ?1", params![room_id])
       .map_err(|e| format!("Gagal hapus pesan grup: {e}"))?;
     tx.execute("DELETE FROM shared_memory WHERE room_id = ?1", params![room_id])
@@ -1623,5 +2163,103 @@ mod tests {
     let rows = db.list_shared_memory("r1").unwrap();
     assert_eq!(rows.len(), MAX_SHARED_MEMORY_PER_ROOM);
     assert!(rows.last().unwrap().content_text.contains("209"));
+  }
+
+  #[test]
+  fn reactions_pins_search_pagination_attachments_and_polls_persist() {
+    let path = temp_db_path("tahap34");
+    let poll_id;
+    let m1_id;
+    {
+      let db = ChatDb::open(&path).unwrap();
+      let (m1, _) = db
+        .insert_message(NewMessageParams {
+          room_id: "r1".into(),
+          turn_id: "t1".into(),
+          client_dedupe_key: None,
+          sender_type: "human".into(),
+          sender_id: "owner".into(),
+          sender_name: "Owner".into(),
+          msg_type: "text".into(),
+          content_text: "Pembahasan arsitektur database penting".into(),
+          reply_to_id: None,
+          mentions: vec![],
+          status: "final".into(),
+          error_detail: None,
+        })
+        .unwrap();
+      m1_id = m1.id.clone();
+      let _ = db
+        .insert_message(NewMessageParams {
+          room_id: "r1".into(),
+          turn_id: "t1".into(),
+          client_dedupe_key: None,
+          sender_type: "ai".into(),
+          sender_id: "muse:dara".into(),
+          sender_name: "Dara".into(),
+          msg_type: "text".into(),
+          content_text: "Siap dikerjakan".into(),
+          reply_to_id: Some(m1.id.clone()),
+          mentions: vec![],
+          status: "final".into(),
+          error_detail: None,
+        })
+        .unwrap();
+      let (poll, _) = db
+        .insert_message(NewMessageParams {
+          room_id: "r1".into(),
+          turn_id: "t2".into(),
+          client_dedupe_key: None,
+          sender_type: "human".into(),
+          sender_id: "owner".into(),
+          sender_name: "Owner".into(),
+          msg_type: "poll".into(),
+          content_text: serde_json::json!({
+            "question": "Pilih jadwal rilis?",
+            "options": ["Besok", "Lusa"]
+          })
+          .to_string(),
+          reply_to_id: None,
+          mentions: vec![],
+          status: "final".into(),
+          error_detail: None,
+        })
+        .unwrap();
+      poll_id = poll.id.clone();
+
+      db.toggle_reaction("r1", &m1_id, "owner", "🔥").unwrap();
+      db.set_message_pinned("r1", &m1_id, true).unwrap();
+      db.vote_poll("r1", &poll_id, "owner", 1).unwrap();
+      db.set_room_policy("r1", "mention_only", true).unwrap();
+    }
+
+    let db2 = ChatDb::open(&path).unwrap();
+    let policy = db2.get_room_policy("r1").unwrap();
+    assert_eq!(policy.policy, "mention_only");
+    assert!(policy.debate_mode);
+
+    let hits = db2.search_room_messages("r1", "arsitektur", 20).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].seq, 1);
+    assert!(hits[0].is_pinned);
+    assert_eq!(hits[0].reactions[0].emoji, "🔥");
+    assert_eq!(hits[0].reactions[0].count, 1);
+
+    let page1 = db2.get_messages_page("r1", None, 2).unwrap();
+    assert!(page1.has_older);
+    assert_eq!(page1.messages.len(), 2);
+    assert_eq!(page1.messages[0].seq, 2);
+    assert_eq!(page1.messages[1].seq, 3);
+    assert_eq!(page1.messages[1].poll_votes[0].option_index, 1);
+
+    let page2 = db2.get_messages_page("r1", Some(2), 2).unwrap();
+    assert!(!page2.has_older);
+    assert_eq!(page2.messages.len(), 1);
+    assert_eq!(page2.messages[0].seq, 1);
+
+    drop(db2);
+    let _ = fs::remove_file(&path);
+    let _ = fs::remove_file(format!("{}-wal", path.display()));
+    let _ = fs::remove_file(format!("{}-shm", path.display()));
   }
 }

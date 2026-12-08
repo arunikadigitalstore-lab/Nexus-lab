@@ -1,7 +1,17 @@
-use crate::chat_db::{ChatDb, NewMessageParams, RoomMessage, RoomMessageDeltaEvent};
+use crate::attachments::{read_attachment_bytes, save_attachment_bytes, SavedAttachmentRow};
+use crate::chat_db::{
+  ChatDb, NewMessageParams, RoomMessage, RoomMessageDeltaEvent, RoomMessagesPage,
+  RoomPolicyConfig,
+};
 use crate::diag_log::{DiagLogger, DiagnosticLogSnapshot};
 use crate::group_transport;
 use crate::group_transport::ResolvedMemberTransport;
+use crate::llm_adapter::{LlmProviderAdapter, OpenAiCompatibleAdapter, WebProtocolAdapter};
+use crate::mention_engine::{
+  CascadeConfig, CascadeStatusEvent, CascadeTurnItem, MentionCandidate, RoomCascadeState,
+  RoomPolicy,
+};
+use base64::Engine as _;
 use crate::platform::{self, current_platform_name, ProxyTestResult};
 use crate::providers::{
   all_provider_infos, classify_top_level_url, resolve_provider, NavigationDecision, ProviderId,
@@ -4641,6 +4651,15 @@ pub struct ExportChatMarkdownResponse {
   pub filename: String,
   pub saved_path: Option<String>,
   pub download_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummarizeDiscussionResult {
+  pub summary_message: RoomMessage,
+  pub tasks_created: usize,
+  pub decisions_created: usize,
+  pub actor_name: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -21771,6 +21790,18 @@ impl SessionManager {
     for msg in &cancelled {
       let _ = app.emit("room:message_finalized", msg);
     }
+    let _ = app.emit(
+      "room:cascade_status",
+      CascadeStatusEvent {
+        room_id: group_id.clone(),
+        turn_id: String::new(),
+        active_name: None,
+        queued_names: Vec::new(),
+        limit_reason: None,
+        deferred_targets: Vec::new(),
+        policy_hint: None,
+      },
+    );
     self.diag_log.info(
       "stop",
       format!(
@@ -21978,6 +22009,44 @@ impl SessionManager {
     Ok(snap)
   }
 
+  fn collect_room_mention_candidates_locked(
+    locked: &InnerState,
+    g_idx: usize,
+  ) -> (Vec<MentionCandidate>, HashMap<String, (AccountKey, String)>) {
+    let eligible = Self::collect_group_eligible_members_locked(locked, g_idx);
+    let mut candidates = Vec::with_capacity(eligible.len());
+    let mut member_map = HashMap::with_capacity(eligible.len());
+    for (key, alias) in eligible {
+      let sid = format!("{}:{}", key.provider_id.as_str(), key.uuid);
+      let provider_tag = if key.provider_id.is_external() {
+        locked
+          .store
+          .external_agents
+          .iter()
+          .find(|e| e.account_key() == key)
+          .map(|e| e.model.as_str())
+      } else {
+        Some(key.provider_id.as_str())
+      };
+      candidates.push(MentionCandidate::from_member(&sid, &alias, provider_tag));
+      member_map.insert(sid, (key, alias));
+    }
+    (candidates, member_map)
+  }
+
+  fn parse_sender_account_key(sender_id: &str) -> Result<AccountKey, String> {
+    let (raw_pid, raw_uuid) = sender_id
+      .split_once(':')
+      .ok_or_else(|| "Identitas anggota pada pesan tidak valid".to_string())?;
+    let provider_id =
+      ProviderId::parse(raw_pid).ok_or_else(|| "Provider anggota tidak dikenal".to_string())?;
+    Ok(AccountKey {
+      provider_id,
+      uuid: raw_uuid.to_string(),
+    })
+  }
+
+  #[allow(clippy::too_many_arguments)]
   pub async fn send_message(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -21986,14 +22055,29 @@ impl SessionManager {
     client_dedupe_key: Option<String>,
     reply_to_id: Option<String>,
     target_members: Option<Vec<AccountKey>>,
+    attachment_ids: Option<Vec<String>>,
+    msg_type: Option<String>,
   ) -> Result<RoomMessage, String> {
     let trimmed = content_text.trim().to_string();
-    if trimmed.is_empty() {
-      return Err("Pesan tidak boleh kosong".to_string());
+    let att_ids: Vec<String> = attachment_ids
+      .unwrap_or_default()
+      .into_iter()
+      .map(|s| s.trim().to_string())
+      .filter(|s| !s.is_empty())
+      .collect();
+    if trimmed.is_empty() && att_ids.is_empty() {
+      return Err("Pesan atau lampiran tidak boleh kosong".to_string());
     }
     if trimmed.chars().count() > 4000 {
       return Err("Panjang pesan maksimal 4000 karakter".to_string());
     }
+
+    let clean_msg_type = match msg_type.as_deref().map(str::trim) {
+      Some("voice") => "voice".to_string(),
+      Some("poll") => "poll".to_string(),
+      Some("task_summary") => "task_summary".to_string(),
+      _ => "text".to_string(),
+    };
 
     let lower_cmd = trimmed.to_lowercase();
     if lower_cmd == "hentikan diskusi" || lower_cmd.starts_with("hentikan diskusi ") {
@@ -22018,8 +22102,8 @@ impl SessionManager {
       return Ok(sys_msg);
     }
 
-    let targets: Vec<(AccountKey, String)> = {
-      let mut locked = self.inner.lock().await;
+    let (candidates, member_map) = {
+      let locked = self.inner.lock().await;
       if !locked.conflicts.is_empty() {
         return Err(
           "Ada konflik UUID akun, selesaikan konflik dulu sebelum mengirim pesan".to_string(),
@@ -22031,48 +22115,56 @@ impl SessionManager {
         .iter()
         .position(|g| g.id == room_id)
         .ok_or_else(|| "Grup diskusi tidak ditemukan".to_string())?;
-      let eligible_members = Self::collect_group_eligible_members_locked(&locked, g_idx);
-      if eligible_members.is_empty() {
+      let (candidates, member_map) = Self::collect_room_mention_candidates_locked(&locked, g_idx);
+      if candidates.is_empty() {
         return Err(
           "Tidak ada anggota AI aktif di grup ini (periksa status login atau API)".to_string(),
         );
       }
-      let ts = now_ms();
-      let resolved = Self::resolve_group_dispatch_targets_locked(
-        &mut locked,
-        &room_id,
-        &trimmed,
-        &eligible_members,
-        target_members,
-        None,
-        ts,
-      )?;
-      let mut deduped_targets = Vec::with_capacity(resolved.len());
-      for (k, alias, _) in resolved {
-        if !deduped_targets.iter().any(|(ek, _): &(AccountKey, String)| ek == &k) {
-          deduped_targets.push((k, alias));
-        }
-      }
-      deduped_targets
+      (candidates, member_map)
     };
 
-    let turn_id = Uuid::now_v7().hyphenated().to_string();
-    let mentions: Vec<String> = targets
-      .iter()
-      .map(|(k, _)| format!("{}:{}", k.provider_id.as_str(), k.uuid))
-      .collect();
+    let replied_ai_sender_id = if let Some(ref rid) = reply_to_id {
+      self
+        .chat_db
+        .get_message_by_id(rid)?
+        .filter(|m| m.room_id == room_id && m.sender_type == "ai")
+        .map(|m| m.sender_id)
+    } else {
+      None
+    };
 
-    let (human_msg, was_deduped) = self.chat_db.insert_message(NewMessageParams {
+    let policy_cfg = self.chat_db.get_room_policy(&room_id)?;
+    let policy = RoomPolicy::parse(&policy_cfg.policy);
+    let cascade_cfg = CascadeConfig::for_room(policy_cfg.debate_mode);
+    let ui_target_ids: Option<Vec<String>> = target_members.as_ref().map(|keys| {
+      keys
+        .iter()
+        .map(|k| format!("{}:{}", k.provider_id.as_str(), k.uuid))
+        .collect()
+    });
+
+    let turn_id = Uuid::now_v7().hyphenated().to_string();
+    let mut prompt_text_for_parser = trimmed.clone();
+    if prompt_text_for_parser.is_empty() && !att_ids.is_empty() {
+      if clean_msg_type == "voice" {
+        prompt_text_for_parser = "[Voice note]".to_string();
+      } else {
+        prompt_text_for_parser = "[Lampiran file]".to_string();
+      }
+    }
+
+    let (mut human_msg, was_deduped) = self.chat_db.insert_message(NewMessageParams {
       room_id: room_id.clone(),
       turn_id: turn_id.clone(),
       client_dedupe_key,
       sender_type: "human".to_string(),
       sender_id: "owner".to_string(),
       sender_name: "Owner".to_string(),
-      msg_type: "text".to_string(),
-      content_text: trimmed,
-      reply_to_id,
-      mentions,
+      msg_type: clean_msg_type,
+      content_text: trimmed.clone(),
+      reply_to_id: reply_to_id.clone(),
+      mentions: Vec::new(),
       status: "final".to_string(),
       error_detail: None,
     })?;
@@ -22088,6 +22180,25 @@ impl SessionManager {
       return Ok(human_msg);
     }
 
+    if !att_ids.is_empty() {
+      self
+        .chat_db
+        .link_attachments_to_message(&att_ids, &human_msg.id)?;
+      if let Ok(Some(reloaded)) = self.chat_db.get_message_by_id(&human_msg.id) {
+        human_msg = reloaded;
+      }
+    }
+
+    let cascade = RoomCascadeState::plan_human_turn(
+      cascade_cfg,
+      policy,
+      candidates,
+      &human_msg.id,
+      &prompt_text_for_parser,
+      replied_ai_sender_id.as_deref(),
+      ui_target_ids.as_deref(),
+    );
+
     let cancel_rx = self.trigger_room_cancel_locked(&room_id);
     if let Ok(stale_cancelled) = self
       .chat_db
@@ -22099,15 +22210,15 @@ impl SessionManager {
     }
 
     let _ = app.emit("room:message_created", &human_msg);
-    let target_names: Vec<&str> = targets.iter().map(|(_, a)| a.as_str()).collect();
+    let queued_names = cascade.queued_names();
     self.diag_log.info(
       "send",
       format!(
-        "room={} seq=#{} turn={} queue=[{}]",
+        "room={} seq=#{} policy={} queue=[{}]",
         room_id,
         human_msg.seq,
-        turn_id,
-        target_names.join(", ")
+        policy.as_str(),
+        queued_names.join(", ")
       ),
     );
 
@@ -22117,13 +22228,28 @@ impl SessionManager {
     };
     self.emit_snapshot(app, &snap);
 
+    if cascade.queue.is_empty() {
+      let _ = app.emit(
+        "room:cascade_status",
+        CascadeStatusEvent {
+          room_id,
+          turn_id,
+          active_name: None,
+          queued_names: Vec::new(),
+          limit_reason: None,
+          deferred_targets: Vec::new(),
+          policy_hint: cascade.policy_hint,
+        },
+      );
+      return Ok(human_msg);
+    }
+
     let mgr = Arc::clone(self);
     let app_handle = app.clone();
     let rid = room_id.clone();
-    let reply_human_id = human_msg.id.clone();
     tauri::async_runtime::spawn(async move {
       mgr
-        .run_room_turn_queue(app_handle, rid, turn_id, reply_human_id, targets, cancel_rx)
+        .run_room_turn_queue(app_handle, rid, turn_id, cascade, member_map, cancel_rx)
         .await;
     });
 
@@ -22135,29 +22261,45 @@ impl SessionManager {
     app: AppHandle,
     room_id: String,
     turn_id: String,
-    reply_to_human_id: String,
-    targets: Vec<(AccountKey, String)>,
+    mut cascade: RoomCascadeState,
+    member_map: HashMap<String, (AccountKey, String)>,
     cancel_rx: tokio::sync::watch::Receiver<bool>,
   ) {
-    for (member_key, member_alias) in targets {
+    while let Some(item) = cascade.pop_next() {
       if *cancel_rx.borrow() {
         self.diag_log.info(
           "queue",
-          format!("Antrean room={room_id} dihentikan sebelum {member_alias}"),
+          format!("Antrean room={room_id} dihentikan sebelum {}", item.sender_id),
         );
         break;
       }
-      let sender_id = format!("{}:{}", member_key.provider_id.as_str(), member_key.uuid);
+      let Some((member_key, member_alias)) = member_map.get(&item.sender_id).cloned() else {
+        continue;
+      };
+
+      let _ = app.emit(
+        "room:cascade_status",
+        CascadeStatusEvent {
+          room_id: room_id.clone(),
+          turn_id: turn_id.clone(),
+          active_name: Some(member_alias.clone()),
+          queued_names: cascade.queued_names(),
+          limit_reason: cascade.limit_reason.clone(),
+          deferred_targets: cascade.deferred_targets.clone(),
+          policy_hint: cascade.policy_hint.clone(),
+        },
+      );
+
       let (ai_msg, _) = match self.chat_db.insert_message(NewMessageParams {
         room_id: room_id.clone(),
         turn_id: turn_id.clone(),
         client_dedupe_key: None,
         sender_type: "ai".to_string(),
-        sender_id,
+        sender_id: item.sender_id.clone(),
         sender_name: member_alias.clone(),
         msg_type: "text".to_string(),
         content_text: String::new(),
-        reply_to_id: Some(reply_to_human_id.clone()),
+        reply_to_id: Some(item.reply_to_id.clone()),
         mentions: Vec::new(),
         status: "streaming".to_string(),
         error_detail: None,
@@ -22173,13 +22315,48 @@ impl SessionManager {
       };
 
       let _ = app.emit("room:message_created", &ai_msg);
-      if self
+      let (cancelled, finalized_opt) = self
         .execute_sqlite_ai_turn(&app, &room_id, &member_key, &member_alias, &ai_msg, &cancel_rx)
-        .await
-      {
+        .await;
+      if cancelled {
         break;
       }
+      if let Some(final_msg) = finalized_opt {
+        let before_q = cascade.queue.len();
+        cascade.process_ai_finalized(
+          &item.sender_id,
+          &final_msg.id,
+          item.hop,
+          &final_msg.content_text,
+        );
+        if cascade.queue.len() > before_q || !cascade.deferred_targets.is_empty() {
+          self.diag_log.info(
+            "cascade",
+            format!(
+              "room={} from={} hop={} queued=[{}] deferred={}",
+              room_id,
+              member_alias,
+              item.hop,
+              cascade.queued_names().join(", "),
+              cascade.deferred_targets.len()
+            ),
+          );
+        }
+      }
     }
+
+    let _ = app.emit(
+      "room:cascade_status",
+      CascadeStatusEvent {
+        room_id,
+        turn_id,
+        active_name: None,
+        queued_names: Vec::new(),
+        limit_reason: cascade.limit_reason,
+        deferred_targets: cascade.deferred_targets,
+        policy_hint: cascade.policy_hint,
+      },
+    );
 
     let snap = self.get_snapshot().await;
     self.emit_snapshot(&app, &snap);
@@ -22193,7 +22370,7 @@ impl SessionManager {
     member_alias: &str,
     ai_msg: &RoomMessage,
     cancel_rx: &tokio::sync::watch::Receiver<bool>,
-  ) -> bool {
+  ) -> (bool, Option<RoomMessage>) {
     if *cancel_rx.borrow() {
       if let Ok(Some(cm)) = self
         .chat_db
@@ -22201,15 +22378,16 @@ impl SessionManager {
       {
         let _ = app.emit("room:message_finalized", &cm);
       }
-      return true;
+      return (true, None);
     }
 
     let target_sender_id = format!("{}:{}", member_key.provider_id.as_str(), member_key.uuid);
     let setup_res = {
       let locked = self.inner.lock().await;
       let Some(group) = locked.store.group_chats.iter().find(|g| g.id == room_id) else {
-        return true;
+        return (true, None);
       };
+      let app_data_dir = locked.app_data_dir.clone();
       let group_name = group.name.clone();
       let peer_names: Vec<String> = group
         .members
@@ -22225,7 +22403,7 @@ impl SessionManager {
         .filter(|s| !s.trim().is_empty());
       let shared_context = group.shared_context.clone();
       let transport = Self::resolve_member_transport_locked(&locked, member_key).await;
-      let dot_profile_dir = locked.app_data_dir.join("profiles").join(&member_key.uuid);
+      let dot_profile_dir = app_data_dir.join("profiles").join(&member_key.uuid);
       let acc_meta = locked
         .store
         .accounts
@@ -22264,6 +22442,7 @@ impl SessionManager {
             .map(|p| format!("https://cue.im/chat/{}", p.session_uid))
         });
       (
+        app_data_dir,
         group_name,
         peer_names,
         role_hint,
@@ -22277,6 +22456,7 @@ impl SessionManager {
     };
 
     let (
+      app_data_dir,
       group_name,
       peer_names,
       role_hint,
@@ -22298,8 +22478,20 @@ impl SessionManager {
         if let Ok(Some(fm)) = self.chat_db.fail_message(&ai_msg.id, &err, None) {
           let _ = app.emit("room:message_finalized", &fm);
         }
-        return false;
+        return (false, None);
       }
+    };
+
+    let supports_vision = match &transport {
+      ResolvedMemberTransport::OpenAiApi { agent } => {
+        OpenAiCompatibleAdapter { agent }.capabilities().supports_vision
+      }
+      ResolvedMemberTransport::WebView { .. } => WebProtocolAdapter {
+        provider_id: &member_key.provider_id,
+      }
+      .capabilities()
+      .supports_vision,
+      ResolvedMemberTransport::LocalCli { .. } => false,
     };
 
     let transcript = match BuiltTranscript::build_from_db(
@@ -22311,6 +22503,8 @@ impl SessionManager {
         role_hint,
         peer_names,
         shared_context,
+        supports_vision,
+        app_data_dir: Some(app_data_dir.clone()),
       },
     ) {
       Ok(t) => t,
@@ -22322,7 +22516,7 @@ impl SessionManager {
         if let Ok(Some(fm)) = self.chat_db.fail_message(&ai_msg.id, &err, None) {
           let _ = app.emit("room:message_finalized", &fm);
         }
-        return false;
+        return (false, None);
       }
     };
 
@@ -22391,30 +22585,64 @@ impl SessionManager {
 
     let finish = match transport {
       ResolvedMemberTransport::OpenAiApi { agent } => {
-        let lp = Arc::clone(&latest_partial);
-        let dt = Arc::clone(&dirty);
-        let fut = execute_openai_api_messages(
-          &agent,
-          &transcript.messages,
-          move |partial| {
-            if let Ok(mut g) = lp.lock() {
-              *g = partial;
+        let mut attempt = 0u8;
+        loop {
+          attempt += 1;
+          let lp = Arc::clone(&latest_partial);
+          let dt = Arc::clone(&dirty);
+          let fut = execute_openai_api_messages(
+            &agent,
+            &transcript.messages,
+            move |partial| {
+              if let Ok(mut g) = lp.lock() {
+                *g = partial;
+              }
+              dt.store(true, Ordering::SeqCst);
+            },
+            cancel_rx.clone(),
+          );
+          let outcome = match tokio::time::timeout(std::time::Duration::from_secs(120), fut).await
+          {
+            Ok(OpenAiTurnOutcome::Completed(text)) => ExecFinish::Done(text),
+            Ok(OpenAiTurnOutcome::Cancelled(partial)) => ExecFinish::Cancelled(partial),
+            Ok(OpenAiTurnOutcome::Failed(err)) => ExecFinish::Failed(err),
+            Err(_) => {
+              let partial = latest_partial.lock().map(|g| g.clone()).unwrap_or_default();
+              if partial.trim().is_empty() {
+                ExecFinish::Failed("Batas waktu respons API habis (120 detik)".to_string())
+              } else {
+                ExecFinish::Done(partial)
+              }
             }
-            dt.store(true, Ordering::SeqCst);
-          },
-          cancel_rx.clone(),
-        );
-        match tokio::time::timeout(std::time::Duration::from_secs(120), fut).await {
-          Ok(OpenAiTurnOutcome::Completed(text)) => ExecFinish::Done(text),
-          Ok(OpenAiTurnOutcome::Cancelled(partial)) => ExecFinish::Cancelled(partial),
-          Ok(OpenAiTurnOutcome::Failed(err)) => ExecFinish::Failed(err),
-          Err(_) => {
-            let partial = latest_partial.lock().map(|g| g.clone()).unwrap_or_default();
-            if partial.trim().is_empty() {
-              ExecFinish::Failed("Batas waktu respons API habis (120 detik)".to_string())
-            } else {
-              ExecFinish::Done(partial)
+          };
+          match &outcome {
+            ExecFinish::Failed(err_msg) if attempt == 1 => {
+              let partial_empty = latest_partial
+                .lock()
+                .map(|g| g.trim().is_empty())
+                .unwrap_or(true);
+              let non_retryable = {
+                let low = err_msg.to_ascii_lowercase();
+                low.contains("401")
+                  || low.contains("403")
+                  || low.contains("invalid")
+                  || low.contains("api key")
+                  || low.contains("unauthorized")
+              };
+              if partial_empty && !non_retryable && !*cancel_rx.borrow() {
+                self.diag_log.warn(
+                  "retry_auto",
+                  format!(
+                    "room={} target={} coba ulang 1x setelah error API: {}",
+                    room_id, member_alias, err_msg
+                  ),
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                continue;
+              }
+              break outcome;
             }
+            _ => break outcome,
           }
         }
       }
@@ -22469,7 +22697,7 @@ impl SessionManager {
           if let Ok(Some(fm)) = self.chat_db.fail_message(&ai_msg.id, &err, None) {
             let _ = app.emit("room:message_finalized", &fm);
           }
-          return false;
+          return (false, None);
         };
         if !enable_proto_setting
           && !lightweight_chat
@@ -22483,7 +22711,7 @@ impl SessionManager {
           if let Ok(Some(fm)) = self.chat_db.fail_message(&ai_msg.id, &err, None) {
             let _ = app.emit("room:message_finalized", &fm);
           }
-          return false;
+          return (false, None);
         }
         let cookie_header = self
           .read_protocol_cookie_header_for_key(app, member_key)
@@ -22557,11 +22785,29 @@ impl SessionManager {
               )
               .await
             } else {
+              let mut muse_uploads: Vec<crate::protocol_client::DirectUploadAttachment> =
+                Vec::new();
+              if let Some(ref rid) = ai_msg.reply_to_id {
+                if let Ok(Some(reply_src)) = self.chat_db.get_message_by_id(rid) {
+                  for att in reply_src.attachments {
+                    if att.kind == "image" {
+                      if let Ok(bytes) = read_attachment_bytes(&app_data_dir, &att.local_rel_path) {
+                        muse_uploads.push(crate::protocol_client::DirectUploadAttachment {
+                          name: att.file_name,
+                          mime_type: att.mime_type,
+                          size: bytes.len(),
+                          data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                        });
+                      }
+                    }
+                  }
+                }
+              }
               crate::protocol_muse::send_and_stream_reply(
                 proxy_url.as_ref(),
                 &cookie_header,
                 &single_prompt,
-                &[],
+                &muse_uploads,
                 Some(prog_tx.clone()),
               )
               .await
@@ -22650,6 +22896,7 @@ impl SessionManager {
 
     match finish {
       ExecFinish::Done(final_text) => {
+        let mut finalized_msg_out: Option<RoomMessage> = None;
         match self.chat_db.finalize_message(&ai_msg.id, &final_text) {
           Ok(Some(final_msg)) => {
             let _ = app.emit("room:message_finalized", &final_msg);
@@ -22675,6 +22922,7 @@ impl SessionManager {
                 Some(room_id.to_string()),
               )
               .await;
+            finalized_msg_out = Some(final_msg);
           }
           Ok(None) => {}
           Err(err) => {
@@ -22684,7 +22932,7 @@ impl SessionManager {
             );
           }
         }
-        false
+        (false, finalized_msg_out)
       }
       ExecFinish::Cancelled(partial) => {
         let partial_opt = if partial.trim().is_empty() {
@@ -22706,7 +22954,7 @@ impl SessionManager {
             room_id, member_alias, ai_msg.seq
           ),
         );
-        true
+        (true, None)
       }
       ExecFinish::Failed(err_msg) => {
         let partial = latest_partial.lock().map(|g| g.clone()).unwrap_or_default();
@@ -22725,7 +22973,7 @@ impl SessionManager {
             room_id, member_alias, ai_msg.seq, err_msg
           ),
         );
-        false
+        (false, None)
       }
     }
   }
@@ -22739,9 +22987,561 @@ impl SessionManager {
     _auto_channels: Option<Vec<String>>,
   ) -> Result<ManagerSnapshot, String> {
     let _ = self
-      .send_message(app, group_id, content, None, None, target_members)
+      .send_message(
+        app,
+        group_id,
+        content,
+        None,
+        None,
+        target_members,
+        None,
+        None,
+      )
       .await?;
     Ok(self.get_snapshot().await)
+  }
+
+  pub async fn continue_cascade_turn(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    room_id: String,
+    sender_id: String,
+    reply_to_id: String,
+  ) -> Result<(), String> {
+    let member_key = Self::parse_sender_account_key(&sender_id)?;
+    let (candidates, member_map, policy_cfg) = {
+      let locked = self.inner.lock().await;
+      let g_idx = locked
+        .store
+        .group_chats
+        .iter()
+        .position(|g| g.id == room_id)
+        .ok_or_else(|| "Grup tidak ditemukan".to_string())?;
+      let (candidates, member_map) = Self::collect_room_mention_candidates_locked(&locked, g_idx);
+      if !member_map.contains_key(&sender_id) {
+        return Err("Anggota AI yang ingin dilanjutkan tidak aktif di grup".to_string());
+      }
+      let policy_cfg = self.chat_db.get_room_policy(&room_id)?;
+      (candidates, member_map, policy_cfg)
+    };
+    let _ = member_key;
+    let mut cascade = RoomCascadeState {
+      config: CascadeConfig::for_room(policy_cfg.debate_mode),
+      candidates,
+      queue: std::collections::VecDeque::from([CascadeTurnItem {
+        sender_id,
+        hop: 1,
+        reply_to_id,
+      }]),
+      counts_per_ai: HashMap::new(),
+      total_ai_dispatched: 0,
+      limit_reason: None,
+      deferred_targets: Vec::new(),
+      policy_hint: None,
+    };
+    cascade.policy_hint = None;
+    let cancel_rx = self.trigger_room_cancel_locked(&room_id);
+    let turn_id = Uuid::now_v7().hyphenated().to_string();
+    let mgr = Arc::clone(self);
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+      mgr
+        .run_room_turn_queue(app_handle, room_id, turn_id, cascade, member_map, cancel_rx)
+        .await;
+    });
+    Ok(())
+  }
+
+  pub fn get_room_messages_page(
+    &self,
+    room_id: &str,
+    before_seq: Option<i64>,
+    limit: usize,
+  ) -> Result<RoomMessagesPage, String> {
+    self.chat_db.get_messages_page(room_id, before_seq, limit)
+  }
+
+  pub fn search_room_messages(
+    &self,
+    room_id: &str,
+    query: &str,
+    limit: usize,
+  ) -> Result<Vec<RoomMessage>, String> {
+    self.chat_db.search_room_messages(room_id, query, limit)
+  }
+
+  pub fn get_room_policy(&self, room_id: &str) -> Result<RoomPolicyConfig, String> {
+    self.chat_db.get_room_policy(room_id)
+  }
+
+  pub async fn set_room_policy(
+    &self,
+    app: &AppHandle,
+    room_id: String,
+    policy: String,
+    debate_mode: bool,
+  ) -> Result<RoomPolicyConfig, String> {
+    let updated = self
+      .chat_db
+      .set_room_policy(&room_id, &policy, debate_mode)?;
+    let _ = app.emit("room:policy_updated", &updated);
+    Ok(updated)
+  }
+
+  pub fn toggle_message_reaction(
+    &self,
+    app: &AppHandle,
+    room_id: &str,
+    message_id: &str,
+    actor_id: &str,
+    emoji: &str,
+  ) -> Result<RoomMessage, String> {
+    let msg = self
+      .chat_db
+      .toggle_reaction(room_id, message_id, actor_id, emoji)?
+      .ok_or_else(|| "Pesan tidak ditemukan".to_string())?;
+    let _ = app.emit("room:message_finalized", &msg);
+    Ok(msg)
+  }
+
+  pub fn set_message_pinned(
+    &self,
+    app: &AppHandle,
+    room_id: &str,
+    message_id: &str,
+    pinned: bool,
+  ) -> Result<RoomMessage, String> {
+    let msg = self
+      .chat_db
+      .set_message_pinned(room_id, message_id, pinned)?
+      .ok_or_else(|| "Pesan tidak ditemukan".to_string())?;
+    let _ = app.emit("room:message_finalized", &msg);
+    Ok(msg)
+  }
+
+  pub async fn save_room_attachment(
+    &self,
+    file_name: String,
+    mime_type: String,
+    base64_data: String,
+  ) -> Result<SavedAttachmentRow, String> {
+    let app_data_dir = { self.inner.lock().await.app_data_dir.clone() };
+    let clean_b64 = base64_data
+      .trim()
+      .split_once(";base64,")
+      .map(|(_, rest)| rest)
+      .unwrap_or(base64_data.trim());
+    let raw_bytes = base64::engine::general_purpose::STANDARD
+      .decode(clean_b64)
+      .map_err(|e| format!("Data base64 lampiran tidak valid: {e}"))?;
+    let row = save_attachment_bytes(&app_data_dir, &file_name, &mime_type, &raw_bytes)?;
+    self.chat_db.insert_attachment(&row)?;
+    Ok(row)
+  }
+
+  pub async fn read_room_attachment_data_url(
+    &self,
+    attachment_id: String,
+  ) -> Result<String, String> {
+    let app_data_dir = { self.inner.lock().await.app_data_dir.clone() };
+    let row = self
+      .chat_db
+      .get_attachment_by_id(&attachment_id)?
+      .ok_or_else(|| "Lampiran tidak ditemukan".to_string())?;
+    crate::attachments::read_attachment_as_data_url(
+      &app_data_dir,
+      &row.local_rel_path,
+      &row.mime_type,
+    )
+  }
+
+  pub fn list_room_attachments(&self, room_id: &str) -> Result<Vec<SavedAttachmentRow>, String> {
+    self.chat_db.list_room_attachments(room_id)
+  }
+
+  pub fn create_room_poll(
+    &self,
+    app: &AppHandle,
+    room_id: &str,
+    question: String,
+    options: Vec<String>,
+  ) -> Result<RoomMessage, String> {
+    let q = question.trim().to_string();
+    if q.is_empty() {
+      return Err("Pertanyaan polling tidak boleh kosong".to_string());
+    }
+    let clean_opts: Vec<String> = options
+      .into_iter()
+      .map(|s| s.trim().to_string())
+      .filter(|s| !s.is_empty())
+      .take(6)
+      .collect();
+    if clean_opts.len() < 2 {
+      return Err("Minimal 2 opsi jawaban untuk polling".to_string());
+    }
+    let payload = serde_json::json!({
+      "question": q,
+      "options": clean_opts,
+    })
+    .to_string();
+    let (msg, _) = self.chat_db.insert_message(NewMessageParams {
+      room_id: room_id.to_string(),
+      turn_id: Uuid::now_v7().hyphenated().to_string(),
+      client_dedupe_key: None,
+      sender_type: "human".to_string(),
+      sender_id: "owner".to_string(),
+      sender_name: "Owner".to_string(),
+      msg_type: "poll".to_string(),
+      content_text: payload,
+      reply_to_id: None,
+      mentions: Vec::new(),
+      status: "final".to_string(),
+      error_detail: None,
+    })?;
+    let _ = app.emit("room:message_created", &msg);
+    Ok(msg)
+  }
+
+  pub fn vote_room_poll(
+    &self,
+    app: &AppHandle,
+    room_id: &str,
+    message_id: &str,
+    option_index: i64,
+  ) -> Result<RoomMessage, String> {
+    let msg = self
+      .chat_db
+      .vote_poll(room_id, message_id, "owner", option_index)?
+      .ok_or_else(|| "Polling tidak ditemukan".to_string())?;
+    let _ = app.emit("room:message_finalized", &msg);
+    Ok(msg)
+  }
+
+  pub async fn summarize_discussion_to_tasks(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    room_id: String,
+  ) -> Result<SummarizeDiscussionResult, String> {
+    let messages = self.chat_db.get_recent_final_messages(&room_id, 40)?;
+    if messages.is_empty() {
+      return Err("Belum ada pesan diskusi final untuk diringkas".to_string());
+    }
+
+    let (chosen_key, chosen_alias, candidates_for_assignee, setup_meta) = {
+      let locked = self.inner.lock().await;
+      let g_idx = locked
+        .store
+        .group_chats
+        .iter()
+        .position(|g| g.id == room_id)
+        .ok_or_else(|| "Grup tidak ditemukan".to_string())?;
+      let eligible = Self::collect_group_eligible_members_locked(&locked, g_idx);
+      if eligible.is_empty() {
+        return Err("Tidak ada anggota AI aktif untuk meringkas diskusi".to_string());
+      }
+      // Prefer OpenAI API agent (deterministic structured JSON), otherwise first non-CLI WebView member
+      let picked = eligible
+        .iter()
+        .find(|(k, _)| k.provider_id.is_api())
+        .or_else(|| {
+          #[cfg(not(desktop))]
+          {
+            eligible.iter().find(|(k, _)| !k.provider_id.is_cli())
+          }
+          #[cfg(desktop)]
+          {
+            eligible.first()
+          }
+        })
+        .cloned()
+        .ok_or_else(|| "Tidak ada AI yang tersedia pada platform ini untuk meringkas".to_string())?;
+      let transport = Self::resolve_member_transport_locked(&locked, &picked.0).await?;
+      let dot_profile_dir = locked.app_data_dir.join("profiles").join(&picked.0.uuid);
+      let acc_meta = locked
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.provider_id == picked.0.provider_id && a.uuid == picked.0.uuid)
+        .map(|acc| {
+          (
+            Self::resolve_account_effective_proxy(&locked.store, acc)
+              .ok()
+              .flatten(),
+            acc.timezone.clone(),
+          )
+        });
+      let bound_thread = locked.store.group_chats[g_idx]
+        .thread_bindings
+        .iter()
+        .find(|tb| tb.member == picked.0)
+        .map(|tb| tb.thread_url.clone());
+      (picked.0, picked.1, eligible, (transport, dot_profile_dir, acc_meta, bound_thread))
+    };
+
+    let mut transcript_lines = Vec::new();
+    for m in &messages {
+      let txt = m.content_text.split_whitespace().collect::<Vec<_>>().join(" ");
+      if !txt.is_empty() {
+        transcript_lines.push(format!("[{} | #{}]: {}", m.sender_name, m.seq, txt));
+      }
+    }
+    let prompt_body = format!(
+      "Berikut transkrip diskusi terbaru:\n\n{}\n\n\
+      Kembalikan HANYA JSON valid (tanpa teks tambahan di luar JSON) dengan skema persis:\n\
+      {{\"summary\":\"ringkasan singkat 2-4 kalimat\",\"decisions\":[\"keputusan 1\"],\"tasks\":[{{\"title\":\"judul tugas\",\"description\":\"detail singkat\",\"assignee\":\"nama PIC atau kosong\"}}]}}",
+      transcript_lines.join("\n")
+    );
+
+    let (transport, dot_profile_dir, acc_meta, bound_thread_url) = setup_meta;
+    let raw_reply: String = match transport {
+      ResolvedMemberTransport::OpenAiApi { agent } => {
+        let msgs = vec![
+          crate::transcript_builder::OpenAiChatMessage {
+            role: "system".to_string(),
+            content: "Kamu adalah notulis rapat Nexus Lab. Keluarkan HANYA JSON valid berbahasa Indonesia.".to_string(),
+            image_data_urls: Vec::new(),
+          },
+          crate::transcript_builder::OpenAiChatMessage {
+            role: "user".to_string(),
+            content: prompt_body,
+            image_data_urls: Vec::new(),
+          },
+        ];
+        let (_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let fut = execute_openai_api_messages(&agent, &msgs, |_| {}, cancel_rx);
+        match tokio::time::timeout(std::time::Duration::from_secs(90), fut).await {
+          Ok(OpenAiTurnOutcome::Completed(t)) => t,
+          Ok(OpenAiTurnOutcome::Failed(e)) => return Err(format!("AI gagal meringkas: {e}")),
+          _ => return Err("Ringkasan diskusi dibatalkan atau timeout".to_string()),
+        }
+      }
+      ResolvedMemberTransport::LocalCli { agent } => {
+        #[cfg(desktop)]
+        {
+          tokio::time::timeout(
+            std::time::Duration::from_secs(90),
+            group_transport::execute_local_cli_turn(&agent, &prompt_body, |_| {}),
+          )
+          .await
+          .map_err(|_| "Timeout ringkas CLI".to_string())??
+        }
+        #[cfg(not(desktop))]
+        {
+          let _ = &agent;
+          return Err("Local CLI tidak didukung di mobile".to_string());
+        }
+      }
+      ResolvedMemberTransport::WebView { .. } => {
+        let (proxy_url, timezone) = acc_meta.unwrap_or((None, None));
+        let cookie_header = self
+          .read_protocol_cookie_header_for_key(app, &chosen_key)
+          .await
+          .unwrap_or_default();
+        if cookie_header.trim().is_empty() && !chosen_key.provider_id.is_dot() {
+          return Err(format!("{chosen_alias} belum login; buka Akun & API dulu"));
+        }
+        let outcome = if chosen_key.provider_id.is_hark() {
+          crate::protocol_hark::send_and_poll_reply(
+            proxy_url.as_ref(),
+            &cookie_header,
+            timezone.as_deref(),
+            &prompt_body,
+            &[],
+            bound_thread_url.as_deref(),
+            None,
+          )
+          .await
+        } else if chosen_key.provider_id.is_cue() {
+          crate::protocol_cue::send_and_stream_reply(
+            proxy_url.as_ref(),
+            &cookie_header,
+            timezone.as_deref(),
+            &prompt_body,
+            bound_thread_url.as_deref(),
+            None,
+          )
+          .await
+        } else if chosen_key.provider_id.is_xiaodou() {
+          crate::protocol_xiaodou::send_and_stream_reply(
+            proxy_url.as_ref(),
+            &cookie_header,
+            &prompt_body,
+            false,
+            None,
+          )
+          .await
+        } else if chosen_key.provider_id.is_dot() {
+          crate::protocol_dot::send_and_stream_reply_with_profile(
+            &dot_profile_dir,
+            proxy_url.as_ref(),
+            &cookie_header,
+            &prompt_body,
+            bound_thread_url.as_deref(),
+            None,
+          )
+          .await
+        } else {
+          crate::protocol_muse::send_and_stream_reply(
+            proxy_url.as_ref(),
+            &cookie_header,
+            &prompt_body,
+            &[],
+            None,
+          )
+          .await
+        };
+        match outcome {
+          crate::protocol_client::ProtocolOutcome::Ok(r) => r.text,
+          crate::protocol_client::ProtocolOutcome::NeedsAuth(r)
+          | crate::protocol_client::ProtocolOutcome::FallbackWebView(r) => {
+            return Err(format!("{chosen_alias} perlu login ulang: {r}"));
+          }
+          crate::protocol_client::ProtocolOutcome::NeedsApproval { approval, .. } => {
+            return Err(format!("Perlu persetujuan: {}", approval.summary));
+          }
+        }
+      }
+    };
+
+    #[derive(serde::Deserialize, Default)]
+    struct RawTaskJson {
+      #[serde(default)]
+      title: String,
+      #[serde(default)]
+      description: String,
+      #[serde(default)]
+      assignee: String,
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct RawSummaryJson {
+      #[serde(default)]
+      summary: String,
+      #[serde(default)]
+      decisions: Vec<String>,
+      #[serde(default)]
+      tasks: Vec<RawTaskJson>,
+    }
+
+    let extracted_json = if let (Some(s), Some(e)) = (raw_reply.find('{'), raw_reply.rfind('}')) {
+      if e >= s {
+        Some(&raw_reply[s..=e])
+      } else {
+        None
+      }
+    } else {
+      None
+    };
+
+    let parsed: RawSummaryJson = extracted_json
+      .and_then(|slice| serde_json::from_str::<RawSummaryJson>(slice).ok())
+      .unwrap_or_else(|| RawSummaryJson {
+        summary: raw_reply.trim().to_string(),
+        decisions: Vec::new(),
+        tasks: Vec::new(),
+      });
+
+    let summary_text = if parsed.summary.trim().is_empty() {
+      raw_reply.trim().to_string()
+    } else {
+      parsed.summary.trim().to_string()
+    };
+
+    if !summary_text.is_empty() {
+      let _ = self
+        .chat_db
+        .add_shared_memory(&room_id, "summary", None, &summary_text, &chosen_alias);
+    }
+
+    let mut decisions_created = 0usize;
+    for dec in parsed.decisions {
+      let clean = dec.trim();
+      if !clean.is_empty()
+        && self
+          .chat_db
+          .add_shared_memory(&room_id, "decision", None, clean, &chosen_alias)
+          .is_ok()
+      {
+        decisions_created += 1;
+      }
+    }
+
+    let mut tasks_created = 0usize;
+    let mut created_task_titles = Vec::new();
+    for t in parsed.tasks {
+      let title = t.title.trim();
+      if title.is_empty() {
+        continue;
+      }
+      let assignee_raw = t.assignee.trim();
+      let matched = if assignee_raw.is_empty() {
+        None
+      } else {
+        let low = assignee_raw.trim_start_matches('@').to_ascii_lowercase();
+        candidates_for_assignee
+          .iter()
+          .find(|(_, alias)| alias.to_ascii_lowercase().contains(&low) || low.contains(&alias.to_ascii_lowercase()))
+      };
+      let (acc_opt, pic_name) = match matched {
+        Some((k, a)) => (Some(k), a.clone()),
+        None => (None, assignee_raw.to_string()),
+      };
+      if self
+        .chat_db
+        .upsert_workspace_task(
+          &room_id,
+          None,
+          title,
+          t.description.trim(),
+          "todo",
+          acc_opt,
+          &pic_name,
+        )
+        .is_ok()
+      {
+        tasks_created += 1;
+        created_task_titles.push(if pic_name.is_empty() {
+          title.to_string()
+        } else {
+          format!("{title} (PIC: {pic_name})")
+        });
+      }
+    }
+
+    let mut summary_card = format!("Ringkasan oleh {chosen_alias}:\n{summary_text}");
+    if decisions_created > 0 {
+      summary_card.push_str(&format!("\n\nKeputusan tersimpan: {decisions_created} item"));
+    }
+    if !created_task_titles.is_empty() {
+      summary_card.push_str("\n\nTugas Workspace Baru:\n• ");
+      summary_card.push_str(&created_task_titles.join("\n• "));
+    }
+
+    let sender_id = format!("{}:{}", chosen_key.provider_id.as_str(), chosen_key.uuid);
+    let (summary_message, _) = self.chat_db.insert_message(NewMessageParams {
+      room_id: room_id.clone(),
+      turn_id: Uuid::now_v7().hyphenated().to_string(),
+      client_dedupe_key: None,
+      sender_type: "ai".to_string(),
+      sender_id,
+      sender_name: chosen_alias.clone(),
+      msg_type: "task_summary".to_string(),
+      content_text: summary_card,
+      reply_to_id: None,
+      mentions: Vec::new(),
+      status: "final".to_string(),
+      error_detail: None,
+    })?;
+    let _ = app.emit("room:message_created", &summary_message);
+
+    let snap = self.get_snapshot().await;
+    self.emit_snapshot(app, &snap);
+
+    Ok(SummarizeDiscussionResult {
+      summary_message,
+      tasks_created,
+      decisions_created,
+      actor_name: chosen_alias,
+    })
   }
 
   #[allow(dead_code)]
@@ -22938,7 +23738,7 @@ impl SessionManager {
     let app_handle = app.clone();
     let gid = group_id.clone();
     tauri::async_runtime::spawn(async move {
-      let _ = mgr
+      mgr
         .execute_sqlite_ai_turn(&app_handle, &gid, &member_key, &member_alias, &reopened, &cancel_rx)
         .await;
       let snap = mgr.get_snapshot().await;

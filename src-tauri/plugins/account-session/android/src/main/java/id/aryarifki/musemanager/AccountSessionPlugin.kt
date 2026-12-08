@@ -1,17 +1,24 @@
 package id.aryarifki.musemanager
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
+import android.util.Base64
 import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
@@ -270,6 +277,12 @@ class DownloadApkArgs {
     var userAgent: String = ""
 }
 
+@InvokeArg
+class SpeakTtsArgs {
+    var text: String = ""
+    var language: String? = null
+}
+
 @TauriPlugin
 class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
     init {
@@ -281,6 +294,17 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Volatile
     private var lastDownloadedPath: String? = null
+
+    private val ttsLock = Any()
+    private var ttsEngine: TextToSpeech? = null
+    private var ttsReady: Boolean = false
+    private var pendingTtsText: String? = null
+    private var pendingTtsLocale: Locale = Locale("id", "ID")
+
+    private val voiceLock = Any()
+    private var voiceRecorder: MediaRecorder? = null
+    private var voiceOutputFile: File? = null
+    private var voiceStartMs: Long = 0L
 
     @Command
     fun setUiLanguage(invoke: Invoke) {
@@ -1055,5 +1079,252 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
             }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun resolveTtsLocale(language: String?): Locale {
+        val raw = (language ?: AccountSessionLanguage.language).trim().lowercase(Locale.ROOT)
+        return when {
+            raw.startsWith("en") -> Locale.US
+            raw.startsWith("ko") -> Locale.KOREAN
+            raw.startsWith("ja") -> Locale.JAPANESE
+            else -> Locale("id", "ID")
+        }
+    }
+
+    private fun speakWithInitializedEngineLocked(engine: TextToSpeech, text: String, locale: Locale) {
+        val langResult = engine.setLanguage(locale)
+        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            engine.setLanguage(Locale.US)
+        }
+        engine.setSpeechRate(1.0f)
+        engine.setPitch(1.0f)
+        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "nexus_tts_${System.currentTimeMillis()}")
+    }
+
+    @Command
+    fun speakTts(invoke: Invoke) {
+        val args = invoke.parseArgs(SpeakTtsArgs::class.java)
+        val cleanText = args.text.trim()
+        if (cleanText.isEmpty()) {
+            invoke.reject("Teks TTS kosong.")
+            return
+        }
+        val clippedText = if (cleanText.length > 3500) cleanText.substring(0, 3500) else cleanText
+        val locale = resolveTtsLocale(args.language)
+        activity.runOnUiThread {
+            synchronized(ttsLock) {
+                val existing = ttsEngine
+                if (existing != null && ttsReady) {
+                    speakWithInitializedEngineLocked(existing, clippedText, locale)
+                    invoke.resolve(JSObject().apply { put("ok", true) })
+                    return@runOnUiThread
+                }
+                pendingTtsText = clippedText
+                pendingTtsLocale = locale
+                if (existing == null) {
+                    var created: TextToSpeech? = null
+                    created = TextToSpeech(activity.applicationContext) { status ->
+                        synchronized(ttsLock) {
+                            val engine = created ?: ttsEngine
+                            if (status == TextToSpeech.SUCCESS && engine != null) {
+                                ttsReady = true
+                                val textToSpeak = pendingTtsText
+                                val locToSpeak = pendingTtsLocale
+                                pendingTtsText = null
+                                if (!textToSpeak.isNullOrBlank()) {
+                                    speakWithInitializedEngineLocked(engine, textToSpeak, locToSpeak)
+                                }
+                            } else {
+                                ttsReady = false
+                            }
+                        }
+                    }
+                    ttsEngine = created
+                }
+            }
+            invoke.resolve(JSObject().apply { put("ok", true) })
+        }
+    }
+
+    @Command
+    fun stopTts(invoke: Invoke) {
+        activity.runOnUiThread {
+            synchronized(ttsLock) {
+                pendingTtsText = null
+                try {
+                    ttsEngine?.stop()
+                } catch (_: Exception) {
+                }
+            }
+            invoke.resolve(JSObject().apply { put("ok", true) })
+        }
+    }
+
+    @Command
+    fun ensureRecordAudioPermission(invoke: Invoke) {
+        val granted = ContextCompat.checkSelfPermission(
+            activity,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            invoke.resolve(JSObject().apply {
+                put("granted", true)
+                put("requested", false)
+            })
+            return
+        }
+        activity.runOnUiThread {
+            ActivityCompat.requestPermissions(
+                activity,
+                arrayOf(Manifest.permission.RECORD_AUDIO),
+                8801
+            )
+            invoke.resolve(JSObject().apply {
+                put("granted", false)
+                put("requested", true)
+            })
+        }
+    }
+
+    private fun releaseVoiceRecorderLocked(deleteFile: Boolean) {
+        val rec = voiceRecorder
+        voiceRecorder = null
+        if (rec != null) {
+            try {
+                rec.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                rec.reset()
+            } catch (_: Exception) {
+            }
+            try {
+                rec.release()
+            } catch (_: Exception) {
+            }
+        }
+        if (deleteFile) {
+            try {
+                voiceOutputFile?.delete()
+            } catch (_: Exception) {
+            }
+            voiceOutputFile = null
+        }
+        voiceStartMs = 0L
+    }
+
+    @Command
+    fun startVoiceRecording(invoke: Invoke) {
+        val granted = ContextCompat.checkSelfPermission(
+            activity,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            activity.runOnUiThread {
+                ActivityCompat.requestPermissions(
+                    activity,
+                    arrayOf(Manifest.permission.RECORD_AUDIO),
+                    8801
+                )
+            }
+            invoke.reject("Izin mikrofon belum diberikan. Izinkan mikrofon lalu ketuk Rekam lagi.")
+            return
+        }
+
+        synchronized(voiceLock) {
+            releaseVoiceRecorderLocked(deleteFile = true)
+            try {
+                val outFile = File(activity.cacheDir, "nexus_voice_${System.currentTimeMillis()}.m4a")
+                val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    MediaRecorder(activity)
+                } else {
+                    @Suppress("DEPRECATION")
+                    MediaRecorder()
+                }
+                recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+                recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                recorder.setAudioChannels(1)
+                recorder.setAudioSamplingRate(22050)
+                recorder.setAudioEncodingBitRate(64000)
+                recorder.setMaxDuration(120_000)
+                recorder.setOutputFile(outFile.absolutePath)
+                recorder.prepare()
+                recorder.start()
+                voiceRecorder = recorder
+                voiceOutputFile = outFile
+                voiceStartMs = System.currentTimeMillis()
+                invoke.resolve(JSObject().apply {
+                    put("ok", true)
+                    put("fileName", outFile.name)
+                })
+            } catch (err: Exception) {
+                releaseVoiceRecorderLocked(deleteFile = true)
+                invoke.reject("Gagal memulai rekaman suara: ${err.message ?: "error"}")
+            }
+        }
+    }
+
+    @Command
+    fun stopVoiceRecording(invoke: Invoke) {
+        synchronized(voiceLock) {
+            val rec = voiceRecorder
+            val file = voiceOutputFile
+            val elapsedMs = if (voiceStartMs > 0L) (System.currentTimeMillis() - voiceStartMs).coerceAtLeast(1L) else 0L
+            voiceRecorder = null
+            voiceStartMs = 0L
+            if (rec == null || file == null) {
+                voiceOutputFile = null
+                invoke.reject("Tidak ada rekaman suara yang aktif.")
+                return
+            }
+            try {
+                rec.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                rec.reset()
+            } catch (_: Exception) {
+            }
+            try {
+                rec.release()
+            } catch (_: Exception) {
+            }
+            voiceOutputFile = null
+
+            try {
+                if (!file.exists() || file.length() <= 0L) {
+                    file.delete()
+                    invoke.reject("Rekaman suara kosong.")
+                    return
+                }
+                val bytes = file.readBytes()
+                val fileName = file.name
+                file.delete()
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                invoke.resolve(JSObject().apply {
+                    put("ok", true)
+                    put("fileName", fileName)
+                    put("mimeType", "audio/mp4")
+                    put("base64Data", b64)
+                    put("durationMs", elapsedMs)
+                    put("sizeBytes", bytes.size)
+                })
+            } catch (err: Exception) {
+                try {
+                    file.delete()
+                } catch (_: Exception) {
+                }
+                invoke.reject("Gagal membaca hasil rekaman: ${err.message ?: "error"}")
+            }
+        }
+    }
+
+    @Command
+    fun cancelVoiceRecording(invoke: Invoke) {
+        synchronized(voiceLock) {
+            releaseVoiceRecorderLocked(deleteFile = true)
+        }
+        invoke.resolve(JSObject().apply { put("ok", true) })
     }
 }

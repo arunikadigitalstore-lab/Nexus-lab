@@ -523,6 +523,78 @@ export interface WebDavPushResult {
 
 export type RoomMessageStatus = "streaming" | "final" | "failed" | "cancelled";
 
+export interface SavedAttachmentRow {
+  id: string;
+  messageId?: string | null;
+  kind: "image" | "document" | "audio" | string;
+  fileName: string;
+  mimeType: string;
+  localRelPath: string;
+  sizeBytes: number;
+  sha256: string;
+  extractedText?: string | null;
+}
+
+export interface MessageReactionSummary {
+  emoji: string;
+  count: number;
+  reactedByOwner: boolean;
+}
+
+export interface PollVoteRow {
+  optionIndex: number;
+  count: number;
+  votedByOwner: boolean;
+}
+
+export interface RoomPolicyConfig {
+  roomId: string;
+  policy: "open" | "mention_only" | string;
+  debateMode: boolean;
+}
+
+export interface RoomMessagesPage {
+  messages: RoomMessage[];
+  hasMoreOlder: boolean;
+  earliestSeq?: number | null;
+}
+
+export interface DeferredCascadeTarget {
+  senderId: string;
+  name: string;
+  replyToId: string;
+}
+
+export interface CascadeStatusEvent {
+  roomId: string;
+  turnId: string;
+  activeName?: string | null;
+  queuedNames: string[];
+  limitReason?: string | null;
+  deferredTargets: DeferredCascadeTarget[];
+  policyHint?: string | null;
+}
+
+export interface AudioPermissionDto {
+  granted: boolean;
+  requested: boolean;
+}
+
+export interface VoiceRecordDto {
+  fileName: string;
+  mimeType: string;
+  base64Data: string;
+  durationMs: number;
+  sizeBytes: number;
+}
+
+export interface SummarizeDiscussionResult {
+  summaryMessage: RoomMessage;
+  tasksCreated: number;
+  decisionsCreated: number;
+  actorName: string;
+}
+
 export interface RoomMessage {
   id: string;
   roomId: string;
@@ -540,6 +612,9 @@ export interface RoomMessage {
   errorDetail?: string | null;
   isPinned: boolean;
   createdAt: string;
+  attachments?: SavedAttachmentRow[];
+  reactions?: MessageReactionSummary[];
+  pollVotes?: PollVoteRow[];
 }
 
 export interface RoomMessageDeltaEvent {

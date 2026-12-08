@@ -52,9 +52,17 @@ import type {
   ProviderInfo,
   ProxyPool,
   ProxyTestResult,
+  AudioPermissionDto,
+  CascadeStatusEvent,
+  MessageReactionSummary,
+  PollVoteRow,
   QuotaDetail,
   RoomMessage,
   RoomMessageDeltaEvent,
+  RoomMessagesPage,
+  RoomPolicyConfig,
+  SavedAttachmentRow,
+  SummarizeDiscussionResult,
   DiagnosticLogSnapshot,
   ScanQrResult,
   SharedMemoryEntry,
@@ -64,6 +72,7 @@ import type {
   ThemeMode,
   UpdateCheckResult,
   UpdateProgressEvent,
+  VoiceRecordDto,
   WorkspaceTask,
   WorkspaceTaskComment,
 } from "./types";
@@ -754,6 +763,13 @@ const ICON_WIN_MAX = `<svg width="10" height="10" viewBox="0 0 12 12" fill="none
 const ICON_WIN_CLOSE = `<svg width="10" height="10" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>`;
 const ICON_TEMPLATE = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>`;
 const ICON_HISTORY = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>`;
+const ICON_ATTACH = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`;
+const ICON_MIC = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>`;
+const ICON_POLL = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" x2="18" y1="20" y2="10"/><line x1="12" x2="12" y1="20" y2="4"/><line x1="6" x2="6" y1="20" y2="14"/></svg>`;
+const ICON_REPLY = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>`;
+const ICON_SPEAKER = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
+const ICON_STOP = `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>`;
+const ICON_SPARKLES = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>`;
 
 const CUSTOM_SITE_PRESETS: Array<{ name: string; shortName: string; entryUrl: string; allowedHosts: string }> = [
   { name: "ChatGPT", shortName: "GPT", entryUrl: "https://chatgpt.com/", allowedHosts: "auth.openai.com, openai.com" },
@@ -1551,14 +1567,23 @@ function renderWorkspacePanel(
     }
   `;
 
+  const transcriptCount = roomMessagesMap.get(group.id)?.size ?? 0;
+  const roomFiles = roomFilesMap.get(group.id) ?? [];
+
   const memoryHtml = `
+    <div class="ws-memory-stats">
+      <div class="ws-stat-pill"><strong>${transcriptCount}</strong><span>Transkrip</span></div>
+      <div class="ws-stat-pill"><strong>${memories.length}</strong><span>Memori/Poin</span></div>
+      <div class="ws-stat-pill"><strong>${tasks.length}</strong><span>Tugas</span></div>
+      <div class="ws-stat-pill"><strong>${roomFiles.length}</strong><span>Lampiran</span></div>
+    </div>
     <div class="ws-memory-composer">
       <textarea id="ws-memory-input" class="ws-textarea" rows="2" maxlength="500" placeholder="Catat keputusan, konteks, atau preferensi tim (maks. 500 karakter, tanpa token/password)…">${escapeHtml(workspaceMemoryDraft)}</textarea>
       <button id="ws-add-memory-btn" class="btn primary ws-memory-add-btn" type="button">+ Simpan ke Memori Bersama</button>
     </div>
     ${
       memories.length === 0
-        ? `<div class="ws-list-empty">Memori bersama masih kosong. Catatan di sini otomatis dibaca semua anggota AI saat diskusi.</div>`
+        ? `<div class="ws-list-empty">Memori bersama terisi otomatis dari ringkasan, keputusan, pin, serta catatan Anda. Semua AI di grup membaca memori yang sama ini.</div>`
         : `<div class="ws-card-list">
             ${memories
               .slice()
@@ -1568,7 +1593,8 @@ function renderWorkspacePanel(
                 <div class="ws-memory-card">
                   <div class="ws-memory-text">${escapeHtml(entry.text)}</div>
                   <div class="ws-memory-foot">
-                    <span>${escapeHtml(entry.source || "pemilik")}${entry.author ? ` · ${escapeHtml(entry.author)}` : ""} · ${escapeHtml(formatShortTime(entry.createdAtMs))}</span>
+                    <span class="ws-memory-badge">${escapeHtml(entry.source || "pemilik")}</span>
+                    <span>${entry.author ? `${escapeHtml(entry.author)} · ` : ""}${escapeHtml(formatShortTime(entry.createdAtMs))}</span>
                     <button class="mini-btn danger-text" data-ws-delete-memory="${escapeHtml(entry.id)}" type="button">Hapus</button>
                   </div>
                 </div>
@@ -1577,6 +1603,36 @@ function renderWorkspacePanel(
               .join("")}
           </div>`
     }
+    ${
+      roomFiles.length > 0
+        ? `<div class="ws-files-section">
+            <div class="ws-files-title">File & Lampiran Grup (${roomFiles.length})</div>
+            <div class="ws-files-list">
+              ${roomFiles
+                .map((att) => {
+                  const dataUrl = roomAttachmentDataUrlCache.get(att.id);
+                  if (att.kind === "image" && !dataUrl) {
+                    void ensureAttachmentDataUrl(att.id);
+                  }
+                  return `
+                    <div class="ws-file-row">
+                      ${
+                        att.kind === "image" && dataUrl
+                          ? `<img class="ws-file-thumb" data-att-id="${escapeHtml(att.id)}" data-lightbox-src="${escapeHtml(dataUrl)}" src="${escapeHtml(dataUrl)}" alt="${escapeHtml(att.fileName)}" />`
+                          : `<span class="ws-file-icon">${att.kind === "audio" ? "🎙" : att.kind === "image" ? "🖼" : "📄"}</span>`
+                      }
+                      <div class="ws-file-meta">
+                        <div class="ws-file-name">${escapeHtml(att.fileName)}</div>
+                        <div class="ws-file-sub">${escapeHtml(att.kind.toUpperCase())} · ${escapeHtml(formatBytes(att.sizeBytes))}</div>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+          </div>`
+        : ""
+    }
   `;
 
   return `
@@ -1584,7 +1640,7 @@ function renderWorkspacePanel(
       ${groupSelectorHtml}
       <div class="ws-subtabs" role="tablist">
         <button class="ws-subtab-btn ${workspaceSubTab === "tasks" ? "active" : ""}" data-ws-tab="tasks" type="button">Tugas (${tasks.length})</button>
-        <button class="ws-subtab-btn ${workspaceSubTab === "memory" ? "active" : ""}" data-ws-tab="memory" type="button">Memori Bersama (${memories.length})</button>
+        <button class="ws-subtab-btn ${workspaceSubTab === "memory" ? "active" : ""}" data-ws-tab="memory" type="button">Memori Bersama (${memories.length + roomFiles.length})</button>
       </div>
       <div class="ws-body">
         ${workspaceSubTab === "tasks" ? tasksHtml : memoryHtml}
@@ -1633,6 +1689,315 @@ const groupAutoChannels: Record<string, string[]> = {};
 let newTopicConfirmGroupId: string | null = null;
 const roomMessagesMap = new Map<string, Map<string, RoomMessage>>();
 const roomSyncInFlight = new Set<string>();
+const roomPaginationMap = new Map<
+  string,
+  { hasMoreOlder: boolean; earliestSeq: number | null; loadingOlder: boolean }
+>();
+const roomPolicyMap = new Map<string, RoomPolicyConfig>();
+const roomCascadeStatusMap = new Map<string, CascadeStatusEvent>();
+const roomAttachmentDataUrlCache = new Map<string, string>();
+const roomAttachmentFetchInFlight = new Set<string>();
+const roomFilesMap = new Map<string, SavedAttachmentRow[]>();
+const roomPendingAttachmentsMap = new Map<string, SavedAttachmentRow[]>();
+const roomReplyTargetMap = new Map<string, RoomMessage | null>();
+const roomSearchStateMap = new Map<string, { results: RoomMessage[]; loading: boolean }>();
+const roomPollOpenMap = new Map<string, { question: string; options: string[] }>();
+const roomExpandedDocPreviewSet = new Set<string>();
+const roomSummarizingSet = new Set<string>();
+const highlightedMessageSeqMap = new Map<string, number>();
+let lightboxImageSrc: string | null = null;
+let roomSearchDebounceTimer: number | null = null;
+
+let activeTtsMessageId: string | null = null;
+let activeAudioEl: HTMLAudioElement | null = null;
+
+const voiceRecState: {
+  active: boolean;
+  roomId: string | null;
+  startedAtMs: number;
+  elapsedSec: number;
+  mode: "android" | "web" | null;
+  mediaRecorder: MediaRecorder | null;
+  stream: MediaStream | null;
+  chunks: Blob[];
+  timerId: number | null;
+  uploading: boolean;
+} = {
+  active: false,
+  roomId: null,
+  startedAtMs: 0,
+  elapsedSec: 0,
+  mode: null,
+  mediaRecorder: null,
+  stream: null,
+  chunks: [],
+  timerId: null,
+  uploading: false,
+};
+
+function stopAllAudioPlayback(): void {
+  if (activeAudioEl && !activeAudioEl.paused) {
+    try {
+      activeAudioEl.pause();
+    } catch {
+    }
+  }
+  activeAudioEl = null;
+  activeTtsMessageId = null;
+  try {
+    window.speechSynthesis?.cancel();
+  } catch {
+  }
+  void invoke("stop_tts").catch(() => {});
+}
+
+async function toggleMessageTts(msg: RoomMessage): Promise<void> {
+  if (activeTtsMessageId === msg.id) {
+    stopAllAudioPlayback();
+    rerenderPreservingScroll();
+    return;
+  }
+  stopAllAudioPlayback();
+  const cleanText = msg.contentText
+    .replace(/```[\s\S]*?```/g, " potongan kode ")
+    .replace(/[*_`>#~]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleanText) return;
+
+  activeTtsMessageId = msg.id;
+  rerenderPreservingScroll();
+  const msgId = msg.id;
+  try {
+    const handledNative = await invoke<boolean>("speak_tts", {
+      text: cleanText,
+      language: getLanguage(),
+    });
+    if (!handledNative && typeof window.speechSynthesis !== "undefined") {
+      const utter = new SpeechSynthesisUtterance(cleanText);
+      utter.lang = getLanguage().startsWith("en") ? "en-US" : "id-ID";
+      utter.onend = () => {
+        if (activeTtsMessageId === msgId) {
+          activeTtsMessageId = null;
+          rerenderPreservingScroll();
+        }
+      };
+      utter.onerror = () => {
+        if (activeTtsMessageId === msgId) {
+          activeTtsMessageId = null;
+          rerenderPreservingScroll();
+        }
+      };
+      window.speechSynthesis.speak(utter);
+    }
+  } catch (err) {
+    if (activeTtsMessageId === msgId) {
+      activeTtsMessageId = null;
+    }
+    if (snapshot) {
+      snapshot = { ...snapshot, notice: String(err) };
+    }
+    rerenderPreservingScroll();
+  }
+}
+
+const AI_ACCENT_PALETTE = [
+  "#06B6D4",
+  "#8B5CF6",
+  "#10B981",
+  "#F43F5E",
+  "#F59E0B",
+  "#0EA5E9",
+];
+
+function resolveAiVisualAccent(senderId: string, senderName: string): string {
+  const seed = (senderId || senderName || "AI").trim();
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = ((hash << 5) - hash + seed.charCodeAt(i)) | 0;
+  }
+  return AI_ACCENT_PALETTE[Math.abs(hash) % AI_ACCENT_PALETTE.length];
+}
+
+function formatDurationClock(totalSec: number): string {
+  const s = Math.max(0, Math.floor(totalSec));
+  const mm = String(Math.floor(s / 60)).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return `${mm}:${ss}`;
+}
+
+function ensureAttachmentDataUrl(attId: string): void {
+  if (!attId || roomAttachmentDataUrlCache.has(attId) || roomAttachmentFetchInFlight.has(attId)) {
+    return;
+  }
+  roomAttachmentFetchInFlight.add(attId);
+  void invoke<string>("read_room_attachment_data_url", { attachmentId: attId })
+    .then((url) => {
+      roomAttachmentDataUrlCache.set(attId, url);
+      let patchedAny = false;
+      document
+        .querySelectorAll<HTMLImageElement>(`img[data-att-id="${CSS.escape(attId)}"]`)
+        .forEach((img) => {
+          img.src = url;
+          img.dataset.lightboxSrc = url;
+          patchedAny = true;
+        });
+      document
+        .querySelectorAll<HTMLAudioElement>(`audio[data-att-id="${CSS.escape(attId)}"]`)
+        .forEach((audioEl) => {
+          audioEl.src = url;
+          patchedAny = true;
+        });
+      if (!patchedAny && viewMode === "groups") {
+        rerenderPreservingScroll();
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      roomAttachmentFetchInFlight.delete(attId);
+    });
+}
+
+async function compressImageForUpload(
+  file: File
+): Promise<{ fileName: string; mimeType: string; base64Data: string }> {
+  const rawUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("Gagal memuat gambar untuk kompresi"));
+      image.src = rawUrl;
+    });
+    const maxDim = 1280;
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const targetW = Math.max(1, Math.round((img.width || 1) * scale));
+    const targetH = Math.max(1, Math.round((img.height || 1) * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas tidak tersedia");
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const outMime = "image/jpeg";
+    const dataUrl = canvas.toDataURL(outMime, 0.82);
+    const outName = file.name.replace(/\.[^.]+$/, "") + ".jpg";
+    return { fileName: outName, mimeType: outMime, base64Data: dataUrl };
+  } finally {
+    URL.revokeObjectURL(rawUrl);
+  }
+}
+
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(new Error("Gagal membaca data file"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function prepareAndUploadFiles(roomId: string, files: FileList | File[]): Promise<void> {
+  const list = Array.from(files);
+  for (const file of list) {
+    if (file.size > 10 * 1024 * 1024) {
+      if (snapshot) {
+        snapshot = {
+          ...snapshot,
+          notice: `File "${file.name}" melebihi batas maksimal 10 MB.`,
+        };
+        rerenderPreservingScroll();
+      }
+      continue;
+    }
+    try {
+      let payload: { fileName: string; mimeType: string; base64Data: string };
+      if (file.type.startsWith("image/") && file.type !== "image/gif") {
+        payload = await compressImageForUpload(file);
+      } else {
+        const dataUrl = await readBlobAsDataUrl(file);
+        payload = {
+          fileName: file.name,
+          mimeType: file.type || "application/octet-stream",
+          base64Data: dataUrl,
+        };
+      }
+      const saved = await invoke<SavedAttachmentRow>("save_room_attachment", payload);
+      roomAttachmentDataUrlCache.set(saved.id, payload.base64Data);
+      const pending = [...(roomPendingAttachmentsMap.get(roomId) ?? []), saved];
+      roomPendingAttachmentsMap.set(roomId, pending);
+      rerenderPreservingScroll();
+    } catch (err) {
+      if (snapshot) {
+        snapshot = { ...snapshot, notice: String(err) };
+        rerenderPreservingScroll();
+      }
+    }
+  }
+}
+
+async function hydrateRoomExtras(roomId: string): Promise<void> {
+  try {
+    const [policyCfg, files] = await Promise.all([
+      invoke<RoomPolicyConfig>("get_room_policy", { roomId }),
+      invoke<SavedAttachmentRow[]>("list_room_attachments", { roomId }),
+    ]);
+    roomPolicyMap.set(roomId, policyCfg);
+    roomFilesMap.set(roomId, files);
+    if (snapshot?.activeGroupId === roomId) {
+      rerenderPreservingScroll();
+    }
+  } catch {
+  }
+}
+
+async function loadOlderRoomMessages(roomId: string): Promise<void> {
+  const pg = roomPaginationMap.get(roomId);
+  if (!pg || pg.loadingOlder || !pg.hasMoreOlder) return;
+  pg.loadingOlder = true;
+  rerenderPreservingScroll();
+  try {
+    const page = await invoke<RoomMessagesPage>("get_room_messages_page", {
+      roomId,
+      beforeSeq: pg.earliestSeq,
+      limit: 50,
+    });
+    for (const m of page.messages) {
+      upsertRoomMessage(m);
+    }
+    roomPaginationMap.set(roomId, {
+      hasMoreOlder: page.hasMoreOlder,
+      earliestSeq: page.earliestSeq ?? pg.earliestSeq,
+      loadingOlder: false,
+    });
+  } catch {
+    pg.loadingOlder = false;
+  } finally {
+    rerenderPreservingScroll();
+  }
+}
+
+async function jumpToRoomSeq(roomId: string, targetSeq: number): Promise<void> {
+  highlightedMessageSeqMap.set(roomId, targetSeq);
+  if (groupSubView !== "discussion") {
+    groupSubView = "discussion";
+  }
+  rerenderPreservingScroll();
+  window.setTimeout(() => {
+    const targetEl = document.querySelector<HTMLElement>(
+      `.group-msg[data-seq="${targetSeq}"]`
+    );
+    targetEl?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, 40);
+  window.setTimeout(() => {
+    if (highlightedMessageSeqMap.get(roomId) === targetSeq) {
+      highlightedMessageSeqMap.delete(roomId);
+      document
+        .querySelector<HTMLElement>(`.group-msg[data-seq="${targetSeq}"]`)
+        ?.classList.remove("jump-highlight");
+    }
+  }, 2400);
+}
 
 function upsertRoomMessage(msg: RoomMessage): void {
   let roomMap = roomMessagesMap.get(msg.roomId);
@@ -1645,6 +2010,10 @@ function upsertRoomMessage(msg: RoomMessage): void {
 
 function clearLocalRoomMessages(roomId: string): void {
   roomMessagesMap.delete(roomId);
+  roomPaginationMap.delete(roomId);
+  roomCascadeStatusMap.delete(roomId);
+  roomPendingAttachmentsMap.delete(roomId);
+  roomReplyTargetMap.delete(roomId);
 }
 
 function getSortedRoomMessages(roomId: string): RoomMessage[] {
@@ -1711,15 +2080,34 @@ async function syncRoomMessages(roomId: string, fullReload = false): Promise<voi
   if (!roomId || roomSyncInFlight.has(roomId)) return;
   roomSyncInFlight.add(roomId);
   try {
-    const sinceSeq = fullReload ? 0 : getRoomResumeSeq(roomId);
+    if (fullReload) {
+      const page = await invoke<RoomMessagesPage>("get_room_messages_page", {
+        roomId,
+        beforeSeq: null,
+        limit: 50,
+      });
+      roomMessagesMap.set(roomId, new Map<string, RoomMessage>());
+      for (const m of page.messages) {
+        upsertRoomMessage(m);
+      }
+      roomPaginationMap.set(roomId, {
+        hasMoreOlder: page.hasMoreOlder,
+        earliestSeq: page.earliestSeq ?? null,
+        loadingOlder: false,
+      });
+      void hydrateRoomExtras(roomId);
+      if (snapshot?.activeGroupId === roomId) {
+        rerenderPreservingScroll();
+      }
+      return;
+    }
+
+    const sinceSeq = getRoomResumeSeq(roomId);
     const fetched = await invoke<RoomMessage[]>("get_messages_since", {
       roomId,
       lastSeq: sinceSeq,
     });
-    if (fullReload) {
-      roomMessagesMap.set(roomId, new Map<string, RoomMessage>());
-    }
-    let changed = fullReload;
+    let changed = false;
     for (const m of fetched) {
       const prev = roomMessagesMap.get(roomId)?.get(m.id);
       if (
@@ -1728,7 +2116,9 @@ async function syncRoomMessages(roomId: string, fullReload = false): Promise<voi
         prev.contentText !== m.contentText ||
         prev.errorDetail !== m.errorDetail ||
         prev.seq !== m.seq ||
-        prev.isPinned !== m.isPinned
+        prev.isPinned !== m.isPinned ||
+        (prev.reactions?.length ?? 0) !== (m.reactions?.length ?? 0) ||
+        (prev.pollVotes?.length ?? 0) !== (m.pollVotes?.length ?? 0)
       ) {
         upsertRoomMessage(m);
         changed = true;
@@ -3300,18 +3690,22 @@ function renderMemberAvatarNode(
   extraClass = "",
   externalKind?: ExternalAgentKind
 ): string {
+  const accent = resolveAiVisualAccent(
+    acc ? `${acc.providerId}:${acc.uuid}` : fallbackName,
+    fallbackName
+  );
   if (externalKind) {
     const extCls = externalKind === "openai_api" ? "ext-api" : "ext-cli";
     const badge = externalKind === "openai_api" ? "API" : "CLI";
-    return `<div class="avatar ${extCls} ${escapeHtml(extraClass)}">${badge}</div>`;
+    return `<div class="avatar ${extCls} muse-orb ${escapeHtml(extraClass)}" style="--ai-accent:${accent}">${badge}</div>`;
   }
   const avUrl = resolveAccountAvatarUrl(acc);
   if (avUrl) {
-    return `<div class="avatar has-photo ${escapeHtml(extraClass)}"><img src="${escapeHtml(avUrl)}" class="avatar-photo" alt="" draggable="false" /></div>`;
+    return `<div class="avatar has-photo muse-orb ${escapeHtml(extraClass)}" style="--ai-accent:${accent}"><img src="${escapeHtml(avUrl)}" class="avatar-photo" alt="" draggable="false" /></div>`;
   }
   const cls = acc ? acc.providerId : "custom";
   const initial = Array.from((acc?.alias || fallbackName).trim())[0]?.toUpperCase() || "#";
-  return `<div class="avatar ${cls} ${escapeHtml(extraClass)}">${escapeHtml(initial)}</div>`;
+  return `<div class="avatar ${cls} muse-orb ${escapeHtml(extraClass)}" style="--ai-accent:${accent}">${escapeHtml(initial)}</div>`;
 }
 
 function effectiveSwitchingKey(state: ManagerSnapshot): AccountKey | null {
@@ -8118,6 +8512,150 @@ function getLatestRoundCompletedReplies(
   return { userText: msgs[lastUserIdx].contentText.trim(), replies };
 }
 
+function renderRoomMessageAttachmentsHtml(msg: RoomMessage): string {
+  const atts = msg.attachments ?? [];
+  if (atts.length === 0) return "";
+  return `
+    <div class="msg-attachments">
+      ${atts
+        .map((att) => {
+          const dataUrl = roomAttachmentDataUrlCache.get(att.id);
+          if ((att.kind === "image" || att.kind === "audio") && !dataUrl) {
+            void ensureAttachmentDataUrl(att.id);
+          }
+          if (att.kind === "image") {
+            return `
+              <div class="msg-att-image-wrap">
+                ${
+                  dataUrl
+                    ? `<img class="msg-att-img" data-att-id="${escapeHtml(att.id)}" data-lightbox-src="${escapeHtml(dataUrl)}" src="${escapeHtml(dataUrl)}" alt="${escapeHtml(att.fileName)}" loading="lazy" />`
+                    : `<div class="msg-att-loading">Memuat gambar ${escapeHtml(att.fileName)}…<img class="msg-att-img" data-att-id="${escapeHtml(att.id)}" data-lightbox-src="" src="" alt="${escapeHtml(att.fileName)}" style="display:none" /></div>`
+                }
+                <div class="msg-att-caption">${escapeHtml(att.fileName)} · ${escapeHtml(formatBytes(att.sizeBytes))}</div>
+              </div>
+            `;
+          }
+          if (att.kind === "audio") {
+            return `
+              <div class="msg-att-audio-card">
+                <div class="msg-att-audio-head">
+                  <span class="msg-att-audio-badge">🎙 Voice Note</span>
+                  <span class="msg-att-size">${escapeHtml(formatBytes(att.sizeBytes))}</span>
+                </div>
+                <audio class="msg-att-audio-el" controls preload="metadata" data-att-id="${escapeHtml(att.id)}" ${dataUrl ? `src="${escapeHtml(dataUrl)}"` : ""}></audio>
+              </div>
+            `;
+          }
+          const expanded = roomExpandedDocPreviewSet.has(att.id);
+          const hasExtracted = Boolean(att.extractedText && att.extractedText.trim());
+          return `
+            <div class="msg-att-doc-card">
+              <div class="msg-att-doc-head">
+                <span class="msg-att-doc-icon">📄</span>
+                <div class="msg-att-doc-info">
+                  <div class="msg-att-doc-name">${escapeHtml(att.fileName)}</div>
+                  <div class="msg-att-size">${escapeHtml(formatBytes(att.sizeBytes))}</div>
+                </div>
+                ${
+                  hasExtracted
+                    ? `<button class="mini-btn" data-toggle-doc-preview="${escapeHtml(att.id)}" type="button">${expanded ? "Tutup Isi" : "Lihat Teks"}</button>`
+                    : ""
+                }
+              </div>
+              ${
+                expanded && hasExtracted
+                  ? `<pre class="msg-att-doc-preview">${escapeHtml(att.extractedText!.slice(0, 1800))}</pre>`
+                  : ""
+              }
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+}
+
+function renderRoomPollHtml(msg: RoomMessage): string {
+  try {
+    const parsed = JSON.parse(msg.contentText) as { question?: string; options?: string[] };
+    const question = (parsed.question ?? "").trim();
+    const options = Array.isArray(parsed.options) ? parsed.options : [];
+    if (!question || options.length < 2) {
+      return `<div class="group-msg-text md-rendered">${escapeHtml(msg.contentText)}</div>`;
+    }
+    const votes: PollVoteRow[] = msg.pollVotes ?? [];
+    const totalVotes = votes.reduce((sum, v) => sum + v.count, 0);
+    return `
+      <div class="msg-poll-card">
+        <div class="msg-poll-badge">📊 Voting Cepat</div>
+        <div class="msg-poll-question">${escapeHtml(question)}</div>
+        <div class="msg-poll-options">
+          ${options
+            .map((opt, idx) => {
+              const row = votes.find((v) => v.optionIndex === idx);
+              const count = row?.count ?? 0;
+              const voted = Boolean(row?.votedByOwner);
+              const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+              return `
+                <button class="msg-poll-opt ${voted ? "voted" : ""}" data-vote-msg-id="${escapeHtml(msg.id)}" data-vote-option-idx="${idx}" type="button">
+                  <span class="msg-poll-bar" style="width:${pct}%"></span>
+                  <span class="msg-poll-opt-label">${voted ? "✓ " : ""}${escapeHtml(opt)}</span>
+                  <span class="msg-poll-opt-count">${count} (${pct}%)</span>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+        <div class="msg-poll-foot">${totalVotes} suara tercatat</div>
+      </div>
+    `;
+  } catch {
+    return `<div class="group-msg-text md-rendered">${escapeHtml(msg.contentText)}</div>`;
+  }
+}
+
+const QUICK_REACTION_EMOJIS = ["👍", "❤️", "🔥", "💡", "✅"];
+
+function renderRoomReactionsHtml(msg: RoomMessage): string {
+  const existing = msg.reactions ?? [];
+  const existingMap = new Map<string, MessageReactionSummary>(
+    existing.map((r) => [r.emoji, r])
+  );
+  return `
+    <div class="msg-reactions-row">
+      ${existing
+        .map(
+          (r) => `
+          <button class="msg-reaction-pill ${r.reactedByOwner ? "active" : ""}" data-react-msg-id="${escapeHtml(msg.id)}" data-react-emoji="${escapeHtml(r.emoji)}" type="button">
+            <span>${escapeHtml(r.emoji)}</span>
+            <span class="msg-reaction-count">${r.count}</span>
+          </button>
+        `
+        )
+        .join("")}
+      <div class="msg-reaction-quick">
+        ${QUICK_REACTION_EMOJIS.filter((e) => !existingMap.has(e))
+          .slice(0, 3)
+          .map(
+            (e) =>
+              `<button class="msg-reaction-add" data-react-msg-id="${escapeHtml(msg.id)}" data-react-emoji="${escapeHtml(e)}" title="Beri reaksi ${e}" type="button">${e}</button>`
+          )
+          .join("")}
+      </div>
+    </div>
+  `;
+}
+
+function renderLightboxOverlay(): string {
+  if (!lightboxImageSrc) return "";
+  return `
+    <div id="image-lightbox-overlay" class="image-lightbox-overlay" role="dialog" aria-modal="true">
+      <button id="image-lightbox-close" class="image-lightbox-close" type="button" aria-label="Tutup gambar">×</button>
+      <img class="image-lightbox-img" src="${escapeHtml(lightboxImageSrc)}" alt="Preview lampiran" />
+    </div>
+  `;
+}
+
 function renderGroupRightStage(state: ManagerSnapshot): string {
   const activeGroup = state.activeGroupId
     ? state.groupChats.find((g) => g.id === state.activeGroupId)
@@ -8140,6 +8678,24 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
 
   const roomMessages = getSortedRoomMessages(activeGroup.id);
   const roomMsgById = new Map<string, RoomMessage>(roomMessages.map((m) => [m.id, m]));
+  const roomPolicy = roomPolicyMap.get(activeGroup.id) ?? {
+    roomId: activeGroup.id,
+    policy: "open",
+    debateMode: false,
+  };
+  const pagination = roomPaginationMap.get(activeGroup.id) ?? {
+    hasMoreOlder: false,
+    earliestSeq: null,
+    loadingOlder: false,
+  };
+  const cascadeStatus = roomCascadeStatusMap.get(activeGroup.id) ?? null;
+  const pendingAtts = roomPendingAttachmentsMap.get(activeGroup.id) ?? [];
+  const replyTarget = roomReplyTargetMap.get(activeGroup.id) ?? null;
+  const searchState = roomSearchStateMap.get(activeGroup.id) ?? { results: [], loading: false };
+  const pollDraft = roomPollOpenMap.get(activeGroup.id) ?? null;
+  const isSummarizing = roomSummarizingSet.has(activeGroup.id);
+  const highlightedSeq = highlightedMessageSeqMap.get(activeGroup.id) ?? null;
+  const pinnedMessages = roomMessages.filter((m) => m.isPinned);
   const workflowMode: GroupWorkflowMode = activeGroup.workflowMode ?? "discussion";
   const maxRelayHops = activeGroup.maxRelayHops ?? 2;
   const isGroupDiscussing = roomMessages.some((m) => m.status === "streaming");
@@ -8233,6 +8789,12 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
       )
     : roomMessages;
 
+  const loadOlderHtml = pagination.hasMoreOlder
+    ? `<div class="group-load-older-wrap">
+        <button id="load-older-msgs-btn" class="mini-btn" type="button" ${pagination.loadingOlder ? "disabled" : ""}>${pagination.loadingOlder ? "Memuat pesan lama…" : "Muat pesan lama"}</button>
+      </div>`
+    : "";
+
   let prevGroupMsgMs: number | null = null;
   const msgsHtml =
     roomMessages.length === 0
@@ -8249,7 +8811,8 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             <div class="group-empty-desc">${tHtml("关键词「{0}」无命中结果。", escapeHtml(groupSearchQuery))}</div>
           </div>
         `
-        : visibleGroupMessages
+        : loadOlderHtml +
+          visibleGroupMessages
             .map((msg: RoomMessage) => {
             const msgMs = parseIsoTimeMs(msg.createdAt, Date.now());
             const showTimeDivider = shouldShowChatTimeDivider(prevGroupMsgMs, msgMs);
@@ -8257,6 +8820,15 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             const timeDividerHtml = showTimeDivider
               ? `<div class="chat-time-divider"><span>${escapeHtml(formatChatDividerTime(msgMs))}</span></div>`
               : "";
+            const isHighlighted = highlightedSeq === msg.seq;
+            const parentMsg = msg.replyToId ? roomMsgById.get(msg.replyToId) : undefined;
+            const replyQuoteHtml = parentMsg
+              ? `<button class="group-reply-quote" data-jump-seq="${parentMsg.seq}" type="button">
+                  <span class="group-reply-quote-author">#${parentMsg.seq} ${escapeHtml(parentMsg.senderName)}</span>
+                  <span class="group-reply-quote-text">${escapeHtml(parentMsg.contentText.replace(/\s+/g, " ").slice(0, 72) || "[Lampiran]")}</span>
+                </button>`
+              : "";
+
             if (msg.senderType === "human") {
               const targetKeys = msg.mentions
                 .map((s) => parseSenderKey(s))
@@ -8277,18 +8849,30 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                       .map(escapeHtml)
                       .join(" · @")}</div>`
                   : "";
+              const humanBody =
+                msg.msgType === "poll"
+                  ? renderRoomPollHtml(msg)
+                  : msg.contentText.trim()
+                    ? `<div class="group-msg-text md-rendered">${renderMessageTextWithMentions(msg.contentText, memberAliases)}</div>`
+                    : "";
+              const humanAttsHtml = renderRoomMessageAttachmentsHtml(msg);
+              const humanReactionsHtml = renderRoomReactionsHtml(msg);
               return `
                 ${timeDividerHtml}
-                <div class="group-msg user" data-msg-id="${escapeHtml(msg.id)}" data-seq="${msg.seq}">
+                <div class="group-msg user ${isHighlighted ? "jump-highlight" : ""}" data-msg-id="${escapeHtml(msg.id)}" data-seq="${msg.seq}">
                   <div class="group-msg-user-col">
-                    <div class="group-bubble user">
+                    <div class="group-bubble user ${msg.isPinned ? "is-pinned" : ""}">
                       ${targetSummary}
-                      <div class="group-msg-text md-rendered">${renderMessageTextWithMentions(msg.contentText, memberAliases)}</div>
-                      <div class="group-save-ctx-wrap">
-                        <span class="group-msg-seq">#${msg.seq}</span>
-                        <button class="group-pin-icon-btn" data-copy-group-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("复制消息")}" aria-label="${tHtml("复制消息")}" type="button">${ICON_COPY}</button>
-                        <button class="group-pin-icon-btn" data-pin-msg-id="${escapeHtml(msg.id)}" data-tooltip="Simpan ke Memori Bersama" aria-label="Simpan ke Memori Bersama" type="button">${ICON_PIN}</button>
+                      ${replyQuoteHtml}
+                      ${humanBody}
+                      ${humanAttsHtml}
+                      <div class="group-msg-footer-actions">
+                        <span class="group-msg-seq">#${msg.seq}${msg.isPinned ? " 📌" : ""}</span>
+                        <button class="group-act-btn" data-reply-msg-id="${escapeHtml(msg.id)}" title="Balas pesan ini" type="button">${ICON_REPLY}</button>
+                        <button class="group-act-btn ${msg.isPinned ? "active" : ""}" data-pin-msg-id="${escapeHtml(msg.id)}" title="${msg.isPinned ? "Lepas Pin" : "Pin ke Atas & Memori"}" type="button">${ICON_PIN}</button>
+                        ${msg.contentText.trim() ? `<button class="group-act-btn" data-copy-group-msg-id="${escapeHtml(msg.id)}" title="Salin pesan" type="button">${ICON_COPY}</button>` : ""}
                       </div>
+                      ${humanReactionsHtml}
                     </div>
                   </div>
                   ${renderUserAvatarHtml()}
@@ -8299,7 +8883,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             if (msg.senderType === "system") {
               return `
                 ${timeDividerHtml}
-                <div class="group-msg system" data-msg-id="${escapeHtml(msg.id)}" data-seq="${msg.seq}">
+                <div class="group-msg system ${isHighlighted ? "jump-highlight" : ""}" data-msg-id="${escapeHtml(msg.id)}" data-seq="${msg.seq}">
                   <div class="group-system-pill">#${msg.seq} · ${escapeHtml(msg.contentText)}</div>
                 </div>
               `;
@@ -8311,6 +8895,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               (senderKey ? resolveMemberMeta(state, senderKey).alias : "") ||
               msg.senderName ||
               "AI";
+            const aiAccent = resolveAiVisualAccent(msg.senderId, senderDisplayName);
             const jumpAttrs = senderKey
               ? meta?.isExternal
                 ? `data-open-ext-agent-id="${escapeHtml(senderKey.uuid)}"`
@@ -8324,10 +8909,15 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                   : msg.status === "cancelled"
                     ? `<span class="group-status-pill cancelled">Dihentikan</span>`
                     : "";
-            const parentMsg = msg.replyToId ? roomMsgById.get(msg.replyToId) : undefined;
-            const replyToPill = parentMsg
-              ? `<span class="group-reply-to-pill">membalas #${parentMsg.seq} @${escapeHtml(parentMsg.senderName)}</span>`
-              : "";
+
+            const isSpeaking = activeTtsMessageId === msg.id;
+            const summaryBadgeHtml =
+              msg.msgType === "task_summary"
+                ? `<div class="msg-task-summary-bar">
+                    <span>✨ Ringkasan & Tugas Otomatis</span>
+                    <button class="mini-btn primary-text" data-open-ws-subtab="tasks" type="button">Buka Tugas →</button>
+                  </div>`
+                : "";
 
             const bodyContent = msg.contentText.trim()
               ? `<div class="group-msg-text md-rendered">${renderMessageTextWithMentions(msg.contentText, memberAliases)}</div>`
@@ -8336,17 +8926,17 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                 : msg.status === "cancelled"
                   ? `<div class="group-msg-pending">Dihentikan sebelum selesai.</div>`
                   : "";
+            const aiAttsHtml = renderRoomMessageAttachmentsHtml(msg);
+            const aiReactionsHtml = msg.status === "final" ? renderRoomReactionsHtml(msg) : "";
 
-            const pinBtnHtml =
-              msg.status === "final" && msg.contentText.trim()
-                ? `<button class="group-pin-icon-btn" data-pin-msg-id="${escapeHtml(msg.id)}" data-tooltip="Simpan ke Memori Bersama" aria-label="Simpan ke Memori Bersama" type="button">${ICON_PIN}</button>`
-                : "";
-            const copyBtnHtml = msg.contentText.trim()
-              ? `<button class="group-pin-icon-btn" data-copy-group-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("复制消息")}" aria-label="${tHtml("复制消息")}" type="button">${ICON_COPY}</button>`
-              : "";
-            const pinHoverAction =
-              pinBtnHtml || copyBtnHtml
-                ? `<div class="group-save-ctx-wrap">${copyBtnHtml}${pinBtnHtml}</div>`
+            const aiFooterActions =
+              msg.status !== "streaming"
+                ? `<div class="group-msg-footer-actions">
+                    <button class="group-act-btn" data-reply-msg-id="${escapeHtml(msg.id)}" title="Balas AI ini" type="button">${ICON_REPLY} <span>Balas</span></button>
+                    <button class="group-act-btn ${msg.isPinned ? "active" : ""}" data-pin-msg-id="${escapeHtml(msg.id)}" title="${msg.isPinned ? "Lepas Pin" : "Pin ke Atas & Memori"}" type="button">${ICON_PIN}</button>
+                    ${msg.contentText.trim() ? `<button class="group-act-btn ${isSpeaking ? "is-speaking" : ""}" data-tts-msg-id="${escapeHtml(msg.id)}" title="${isSpeaking ? "Hentikan suara" : "Bacakan (TTS)"}" type="button">${isSpeaking ? ICON_STOP : ICON_SPEAKER}</button>` : ""}
+                    ${msg.contentText.trim() ? `<button class="group-act-btn" data-copy-group-msg-id="${escapeHtml(msg.id)}" title="Salin pesan" type="button">${ICON_COPY}</button>` : ""}
+                  </div>`
                 : "";
 
             const errCard =
@@ -8370,22 +8960,25 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
 
             return `
               ${timeDividerHtml}
-              <div class="group-msg assistant" data-msg-id="${escapeHtml(msg.id)}" data-seq="${msg.seq}">
+              <div class="group-msg assistant ${isHighlighted ? "jump-highlight" : ""}" data-msg-id="${escapeHtml(msg.id)}" data-seq="${msg.seq}" style="--ai-accent:${aiAccent}">
                 <button class="group-msg-avatar-btn" type="button" title="${escapeHtml(senderDisplayName)}" ${jumpAttrs}>
                   ${renderMemberAvatarNode(state, meta?.acc, senderDisplayName, "", meta?.ext?.kind)}
                 </button>
                 <div class="group-msg-col">
                   <div class="group-msg-head">
-                    <span class="group-msg-name">${escapeHtml(senderDisplayName)}</span>
+                    <span class="group-msg-name" style="color:${aiAccent}">${escapeHtml(senderDisplayName)}</span>
                     ${meta ? `<span class="group-provider-tag">${escapeHtml(meta.providerShort)}</span>` : ""}
-                    <span class="group-msg-seq">#${msg.seq}</span>
-                    ${replyToPill}
+                    <span class="group-msg-seq">#${msg.seq}${msg.isPinned ? " 📌" : ""}</span>
                     ${statusPill}
                   </div>
-                  <div class="group-bubble assistant ${msg.status === "failed" ? "has-error" : ""}">
+                  <div class="group-bubble assistant ${msg.status === "failed" ? "has-error" : ""} ${msg.isPinned ? "is-pinned" : ""}">
+                    ${replyQuoteHtml}
+                    ${summaryBadgeHtml}
                     ${bodyContent}
+                    ${aiAttsHtml}
                     ${errCard}
-                    ${pinHoverAction}
+                    ${aiFooterActions}
+                    ${aiReactionsHtml}
                   </div>
                 </div>
               </div>
@@ -8547,18 +9140,103 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
     `;
   }
 
+  const pinnedBarHtml =
+    pinnedMessages.length > 0
+      ? (() => {
+          const latestPin = pinnedMessages[pinnedMessages.length - 1];
+          return `
+            <div class="sticky-pinned-bar">
+              <button class="sticky-pinned-jump" data-jump-seq="${latestPin.seq}" type="button">
+                <span class="sticky-pinned-icon">📌</span>
+                <span class="sticky-pinned-label">${pinnedMessages.length} Pin · #${latestPin.seq} ${escapeHtml(latestPin.senderName)}:</span>
+                <span class="sticky-pinned-snippet">${escapeHtml(latestPin.contentText.replace(/\s+/g, " ").slice(0, 72) || "[Lampiran]")}</span>
+              </button>
+              <button class="sticky-pinned-unpin" data-unpin-msg-id="${escapeHtml(latestPin.id)}" title="Lepas pin terakhir" type="button">×</button>
+            </div>
+          `;
+        })()
+      : "";
+
+  const cascadeBannerHtml =
+    cascadeStatus &&
+    (cascadeStatus.activeName ||
+      cascadeStatus.queuedNames.length > 0 ||
+      cascadeStatus.limitReason ||
+      cascadeStatus.deferredTargets.length > 0 ||
+      cascadeStatus.policyHint)
+      ? `<div class="cascade-status-banner">
+          <div class="cascade-status-main">
+            ${cascadeStatus.activeName ? `<span class="cascade-pill active">Menjawab: ${escapeHtml(cascadeStatus.activeName)}</span>` : ""}
+            ${cascadeStatus.queuedNames.length > 0 ? `<span class="cascade-pill queue">Antre: ${escapeHtml(cascadeStatus.queuedNames.join(" → "))}</span>` : ""}
+            ${cascadeStatus.policyHint ? `<span class="cascade-hint">${escapeHtml(cascadeStatus.policyHint)}</span>` : ""}
+            ${cascadeStatus.limitReason ? `<span class="cascade-limit">${escapeHtml(cascadeStatus.limitReason)}</span>` : ""}
+          </div>
+          ${
+            cascadeStatus.deferredTargets.length > 0
+              ? `<div class="cascade-deferred-actions">
+                  ${cascadeStatus.deferredTargets
+                    .map(
+                      (dt) =>
+                        `<button class="mini-btn primary-text" data-continue-sender="${escapeHtml(dt.senderId)}" data-continue-reply="${escapeHtml(dt.replyToId)}" type="button">Lanjutkan giliran (@${escapeHtml(dt.name)})</button>`
+                    )
+                    .join("")}
+                </div>`
+              : ""
+          }
+        </div>`
+      : "";
+
+  const policyControlsHtml = `
+    <div class="room-policy-bar">
+      <button id="toggle-room-policy-btn" class="room-policy-chip ${roomPolicy.policy === "mention_only" ? "active" : ""}" type="button" title="Mode respons AI (Terbuka vs Khusus Mention)">
+        ${roomPolicy.policy === "mention_only" ? "🎯 Khusus @Mention" : "💬 Terbuka"}
+      </button>
+      <button id="toggle-debate-mode-btn" class="room-policy-chip ${roomPolicy.debateMode ? "active" : ""}" type="button" title="Kuota balasan per AI (Debat = 2x per topik)">
+        ${roomPolicy.debateMode ? "⚔️ Debat 2x" : "⚖️ 1x/Topik"}
+      </button>
+      <button id="summarize-to-tasks-btn" class="room-policy-chip" type="button" ${isSummarizing ? "disabled" : ""} title="Minta AI meringkas diskusi menjadi Keputusan & Tugas Workspace">
+        ${ICON_SPARKLES}<span>${isSummarizing ? "Meringkas…" : "Ringkas → Tugas"}</span>
+      </button>
+      <button id="toggle-poll-form-btn" class="room-policy-chip ${pollDraft ? "active" : ""}" type="button" title="Buat Voting Cepat di grup">
+        ${ICON_POLL}<span>Voting</span>
+      </button>
+    </div>
+  `;
+
   return `
     <main class="group-chat-stage">
       ${isMobile ? mobileHeaderHtml : desktopHeaderHtml}
+      ${policyControlsHtml}
       ${
         groupSearchOpen
-          ? `<div class="chat-search-bar">
-              <input id="group-search-input" class="chat-search-input" placeholder="${tHtml("搜索当前群聊消息内容或成员名称…")}" value="${escapeHtml(groupSearchQuery)}" />
-              ${groupQ ? `<span class="chat-search-count">${tHtml("匹配 {0} / {1}", visibleGroupMessages.length, roomMessages.length)}</span>` : ""}
-              <button id="group-search-clear-btn" class="mini-link-btn" type="button">${tHtml("关闭")}</button>
+          ? `<div class="chat-search-wrap">
+              <div class="chat-search-bar">
+                <input id="group-search-input" class="chat-search-input" placeholder="Cari pesan di SQLite atau nama pengirim…" value="${escapeHtml(groupSearchQuery)}" />
+                ${searchState.loading ? `<span class="chat-search-count">Mencari…</span>` : groupQ ? `<span class="chat-search-count">${searchState.results.length} hasil SQLite</span>` : ""}
+                <button id="group-search-clear-btn" class="mini-link-btn" type="button">Tutup</button>
+              </div>
+              ${
+                groupQ && searchState.results.length > 0
+                  ? `<div class="chat-search-results">
+                      ${searchState.results
+                        .slice(0, 8)
+                        .map(
+                          (sr) => `
+                          <button class="chat-search-result-item" data-jump-seq="${sr.seq}" type="button">
+                            <strong>#${sr.seq} ${escapeHtml(sr.senderName)}</strong>
+                            <span>${escapeHtml(sr.contentText.replace(/\s+/g, " ").slice(0, 72))}</span>
+                          </button>
+                        `
+                        )
+                        .join("")}
+                    </div>`
+                  : ""
+              }
             </div>`
           : ""
       }
+      ${pinnedBarHtml}
+      ${cascadeBannerHtml}
       <div class="group-messages" data-chat-scroll-key="group:${escapeHtml(activeGroup.id)}">${msgsHtml}</div>
       <div class="group-composer ${!isMobile ? "wx-group-composer" : ""}">
         ${
@@ -8662,10 +9340,71 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
         <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
         `
         }
+        ${
+          replyTarget
+            ? `<div class="composer-reply-strip">
+                <span class="composer-reply-text">Membalas <strong>#${replyTarget.seq} ${escapeHtml(replyTarget.senderName)}</strong>: ${escapeHtml(replyTarget.contentText.replace(/\s+/g, " ").slice(0, 60) || "[Lampiran]")}</span>
+                <button id="cancel-reply-target-btn" class="mini-link-btn" type="button">×</button>
+              </div>`
+            : ""
+        }
+        ${
+          pendingAtts.length > 0
+            ? `<div class="composer-pending-atts">
+                ${pendingAtts
+                  .map(
+                    (att) => `
+                    <span class="composer-att-chip">
+                      <span>${att.kind === "image" ? "🖼" : att.kind === "audio" ? "🎙" : "📄"} ${escapeHtml(att.fileName)} (${escapeHtml(formatBytes(att.sizeBytes))})</span>
+                      <button class="composer-att-remove" data-remove-pending-att="${escapeHtml(att.id)}" type="button">×</button>
+                    </span>
+                  `
+                  )
+                  .join("")}
+              </div>`
+            : ""
+        }
+        ${
+          pollDraft
+            ? `<div class="composer-poll-form">
+                <div class="composer-poll-head">
+                  <strong>Buat Voting Cepat</strong>
+                  <button id="close-poll-form-btn" class="mini-link-btn" type="button">Tutup</button>
+                </div>
+                <input id="poll-question-input" class="modal-input" maxlength="200" placeholder="Pertanyaan voting…" value="${escapeHtml(pollDraft.question)}" />
+                <div class="composer-poll-opts">
+                  ${pollDraft.options
+                    .map(
+                      (opt, idx) => `
+                      <input class="modal-input poll-option-input" data-poll-opt-idx="${idx}" maxlength="100" placeholder="Opsi ${idx + 1}…" value="${escapeHtml(opt)}" />
+                    `
+                    )
+                    .join("")}
+                </div>
+                <div class="composer-poll-actions">
+                  ${pollDraft.options.length < 6 ? `<button id="poll-add-option-btn" class="mini-btn" type="button">+ Opsi</button>` : ""}
+                  <button id="poll-submit-btn" class="btn primary" type="button">Kirim Voting</button>
+                </div>
+              </div>`
+            : ""
+        }
+        ${
+          voiceRecState.active && voiceRecState.roomId === activeGroup.id
+            ? `<div class="composer-voice-bar">
+                <span class="voice-rec-dot" aria-hidden="true"></span>
+                <span class="voice-rec-timer">Merekam ${formatDurationClock(voiceRecState.elapsedSec)} / 02:00</span>
+                <button id="voice-rec-cancel-btn" class="mini-btn" type="button" ${voiceRecState.uploading ? "disabled" : ""}>Batal</button>
+                <button id="voice-rec-send-btn" class="btn primary" type="button" ${voiceRecState.uploading ? "disabled" : ""}>${voiceRecState.uploading ? "Mengirim…" : "Kirim VN"}</button>
+              </div>`
+            : ""
+        }
         <div class="group-input-wrap">
           <div id="group-mention-menu" class="group-mention-menu" hidden></div>
           <div id="group-slash-menu" class="group-mention-menu slash-menu" hidden></div>
+          <input id="group-file-input" type="file" multiple accept="image/*,application/pdf,text/plain,text/markdown,.md,.txt,.csv,.json,audio/*" hidden />
           <div class="group-input-row">
+            <button id="group-attach-btn" class="btn direct-attach-btn" type="button" title="Lampirkan gambar, PDF, atau TXT/MD">${ICON_ATTACH}</button>
+            <button id="group-mic-btn" class="btn direct-attach-btn ${voiceRecState.active ? "active" : ""}" type="button" title="Rekam pesan suara (maks. 2 menit)">${ICON_MIC}</button>
             <button id="group-template-btn" class="btn direct-attach-btn" type="button" title="${tHtml("Prompt 快捷指令模板（输入 / 呼出）")}">${ICON_TEMPLATE}</button>
             <textarea
               id="group-chat-input"
@@ -8707,6 +9446,9 @@ function render(): void {
     "ext-agent-args-input",
     "ext-agent-workdir-input",
     "group-chat-input",
+    "group-search-input",
+    "poll-question-input",
+    "ws-memory-input",
     "group-search-input",
     "cue-direct-input",
     "direct-search-input",
@@ -8762,6 +9504,7 @@ function render(): void {
           ${renderDesktopNoticeToast(snapshot)}
           ${renderDownloadToast()}
           ${renderModal(snapshot, provider)}
+          ${renderLightboxOverlay()}
         </div>
       `;
     } else {
@@ -8791,6 +9534,7 @@ function render(): void {
           ${renderDesktopNoticeToast(snapshot)}
           ${renderDownloadToast()}
           ${renderModal(snapshot, provider)}
+          ${renderLightboxOverlay()}
         </div>
       `;
     }
@@ -8804,6 +9548,7 @@ function render(): void {
         ${renderDesktopNoticeToast(snapshot)}
         ${renderDownloadToast()}
         ${renderModal(snapshot, provider)}
+        ${renderLightboxOverlay()}
       </div>
     `;
     applyDesktopSidebarDom(false);
@@ -9254,6 +9999,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           clientDedupeKey: dedupeKey,
           replyToId: null,
           targetMembers: task.assignee ? [task.assignee] : null,
+          attachmentIds: null,
+          msgType: "text",
         });
         upsertRoomMessage(sent);
         rerenderPreservingScroll();
@@ -9819,19 +10566,564 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelectorAll<HTMLButtonElement>("[data-pin-msg-id]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (modal.kind !== "none" || !state.activeGroupId) return;
+      const gid = state.activeGroupId;
       const msgId = btn.dataset.pinMsgId;
       if (!msgId) return;
-      const msg = roomMessagesMap.get(state.activeGroupId)?.get(msgId);
-      if (!msg || msg.status !== "final" || !msg.contentText.trim()) return;
-      const author = msg.senderType === "human" ? "Owner" : msg.senderName || "AI";
-      await callCommand("shared_memory_add", {
-        groupId: state.activeGroupId,
-        text: msg.contentText.trim().slice(0, 500),
-        source: "pin",
-        author,
-        tags: [msg.id],
-      });
+      const msg = roomMessagesMap.get(gid)?.get(msgId);
+      if (!msg) return;
+      const nextPinned = !msg.isPinned;
+      try {
+        const updated = await invoke<RoomMessage>("set_message_pinned", {
+          roomId: gid,
+          messageId: msgId,
+          pinned: nextPinned,
+        });
+        upsertRoomMessage(updated);
+        if (nextPinned && msg.status === "final" && msg.contentText.trim()) {
+          const author = msg.senderType === "human" ? "Owner" : msg.senderName || "AI";
+          await invoke("shared_memory_add", {
+            groupId: gid,
+            text: msg.contentText.trim().slice(0, 500),
+            source: "pin",
+            author,
+            tags: [msg.id],
+          }).catch(() => {});
+        }
+        rerenderPreservingScroll();
+      } catch (err) {
+        if (snapshot) {
+          snapshot = { ...snapshot, notice: String(err) };
+          rerenderPreservingScroll();
+        }
+      }
     });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-unpin-msg-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!state.activeGroupId) return;
+      const gid = state.activeGroupId;
+      const msgId = btn.dataset.unpinMsgId;
+      if (!msgId) return;
+      try {
+        const updated = await invoke<RoomMessage>("set_message_pinned", {
+          roomId: gid,
+          messageId: msgId,
+          pinned: false,
+        });
+        upsertRoomMessage(updated);
+        rerenderPreservingScroll();
+      } catch {
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-reply-msg-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!state.activeGroupId) return;
+      const msgId = btn.dataset.replyMsgId;
+      if (!msgId) return;
+      const msg = roomMessagesMap.get(state.activeGroupId)?.get(msgId) ?? null;
+      roomReplyTargetMap.set(state.activeGroupId, msg);
+      rerenderPreservingScroll();
+      document.querySelector<HTMLTextAreaElement>("#group-chat-input")?.focus();
+    });
+  });
+
+  document.querySelector("#cancel-reply-target-btn")?.addEventListener("click", () => {
+    if (!state.activeGroupId) return;
+    roomReplyTargetMap.delete(state.activeGroupId);
+    rerenderPreservingScroll();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-react-msg-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!state.activeGroupId) return;
+      const gid = state.activeGroupId;
+      const messageId = btn.dataset.reactMsgId;
+      const emoji = btn.dataset.reactEmoji;
+      if (!messageId || !emoji) return;
+      try {
+        const updated = await invoke<RoomMessage>("toggle_message_reaction", {
+          roomId: gid,
+          messageId,
+          actorId: "owner",
+          emoji,
+        });
+        upsertRoomMessage(updated);
+        rerenderPreservingScroll();
+      } catch {
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-tts-msg-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!state.activeGroupId) return;
+      const msgId = btn.dataset.ttsMsgId;
+      if (!msgId) return;
+      const msg = roomMessagesMap.get(state.activeGroupId)?.get(msgId);
+      if (msg) {
+        void toggleMessageTts(msg);
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLAudioElement>(".msg-att-audio-el").forEach((audioEl) => {
+    audioEl.addEventListener("play", () => {
+      if (activeAudioEl && activeAudioEl !== audioEl && !activeAudioEl.paused) {
+        try {
+          activeAudioEl.pause();
+        } catch {
+        }
+      }
+      if (activeTtsMessageId !== null) {
+        activeTtsMessageId = null;
+        try {
+          window.speechSynthesis?.cancel();
+        } catch {
+        }
+        void invoke("stop_tts").catch(() => {});
+        document
+          .querySelectorAll<HTMLElement>("[data-tts-msg-id].is-speaking")
+          .forEach((b) => b.classList.remove("is-speaking"));
+      }
+      activeAudioEl = audioEl;
+    });
+    audioEl.addEventListener("ended", () => {
+      if (activeAudioEl === audioEl) {
+        activeAudioEl = null;
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-jump-seq]").forEach((el) => {
+    el.addEventListener("click", () => {
+      if (!state.activeGroupId) return;
+      const seqNum = Number(el.dataset.jumpSeq);
+      if (Number.isFinite(seqNum)) {
+        void jumpToRoomSeq(state.activeGroupId, seqNum);
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-lightbox-src]").forEach((img) => {
+    img.addEventListener("click", () => {
+      const src = img.dataset.lightboxSrc;
+      if (src) {
+        lightboxImageSrc = src;
+        rerenderPreservingScroll();
+      }
+    });
+  });
+
+  document.querySelector("#image-lightbox-close")?.addEventListener("click", () => {
+    lightboxImageSrc = null;
+    rerenderPreservingScroll();
+  });
+  document.querySelector("#image-lightbox-overlay")?.addEventListener("click", (ev) => {
+    if (ev.target === ev.currentTarget) {
+      lightboxImageSrc = null;
+      rerenderPreservingScroll();
+    }
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-toggle-doc-preview]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const attId = btn.dataset.toggleDocPreview;
+      if (!attId) return;
+      if (roomExpandedDocPreviewSet.has(attId)) {
+        roomExpandedDocPreviewSet.delete(attId);
+      } else {
+        roomExpandedDocPreviewSet.add(attId);
+      }
+      rerenderPreservingScroll();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-open-ws-subtab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.dataset.openWsSubtab as "tasks" | "memory" | undefined;
+      if (tab) {
+        workspaceSubTab = tab;
+      }
+      groupSubView = "workspace";
+      rerenderPreservingScroll();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-vote-msg-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!state.activeGroupId) return;
+      const messageId = btn.dataset.voteMsgId;
+      const optionIndex = Number(btn.dataset.voteOptionIdx);
+      if (!messageId || !Number.isFinite(optionIndex)) return;
+      try {
+        const updated = await invoke<RoomMessage>("vote_room_poll", {
+          roomId: state.activeGroupId,
+          messageId,
+          optionIndex,
+        });
+        upsertRoomMessage(updated);
+        rerenderPreservingScroll();
+      } catch (err) {
+        if (snapshot) {
+          snapshot = { ...snapshot, notice: String(err) };
+          rerenderPreservingScroll();
+        }
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-continue-sender]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!state.activeGroupId) return;
+      const senderId = btn.dataset.continueSender;
+      const replyToId = btn.dataset.continueReply;
+      if (!senderId || !replyToId) return;
+      try {
+        await invoke("continue_cascade_turn", {
+          roomId: state.activeGroupId,
+          senderId,
+          replyToId,
+        });
+      } catch (err) {
+        if (snapshot) {
+          snapshot = { ...snapshot, notice: String(err) };
+          rerenderPreservingScroll();
+        }
+      }
+    });
+  });
+
+  document.querySelector("#load-older-msgs-btn")?.addEventListener("click", () => {
+    if (state.activeGroupId) {
+      void loadOlderRoomMessages(state.activeGroupId);
+    }
+  });
+
+  document.querySelector("#toggle-room-policy-btn")?.addEventListener("click", async () => {
+    if (!state.activeGroupId) return;
+    const gid = state.activeGroupId;
+    const cur = roomPolicyMap.get(gid) ?? { roomId: gid, policy: "open", debateMode: false };
+    const nextPolicy = cur.policy === "mention_only" ? "open" : "mention_only";
+    try {
+      const updated = await invoke<RoomPolicyConfig>("set_room_policy", {
+        roomId: gid,
+        policy: nextPolicy,
+        debateMode: cur.debateMode,
+      });
+      roomPolicyMap.set(gid, updated);
+      rerenderPreservingScroll();
+    } catch (err) {
+      if (snapshot) {
+        snapshot = { ...snapshot, notice: String(err) };
+        rerenderPreservingScroll();
+      }
+    }
+  });
+
+  document.querySelector("#toggle-debate-mode-btn")?.addEventListener("click", async () => {
+    if (!state.activeGroupId) return;
+    const gid = state.activeGroupId;
+    const cur = roomPolicyMap.get(gid) ?? { roomId: gid, policy: "open", debateMode: false };
+    try {
+      const updated = await invoke<RoomPolicyConfig>("set_room_policy", {
+        roomId: gid,
+        policy: cur.policy,
+        debateMode: !cur.debateMode,
+      });
+      roomPolicyMap.set(gid, updated);
+      rerenderPreservingScroll();
+    } catch (err) {
+      if (snapshot) {
+        snapshot = { ...snapshot, notice: String(err) };
+        rerenderPreservingScroll();
+      }
+    }
+  });
+
+  document.querySelector("#summarize-to-tasks-btn")?.addEventListener("click", async () => {
+    if (!state.activeGroupId) return;
+    const gid = state.activeGroupId;
+    if (roomSummarizingSet.has(gid)) return;
+    roomSummarizingSet.add(gid);
+    rerenderPreservingScroll();
+    try {
+      const res = await invoke<SummarizeDiscussionResult>("summarize_discussion_to_tasks", {
+        roomId: gid,
+      });
+      upsertRoomMessage(res.summaryMessage);
+      if (snapshot) {
+        snapshot = {
+          ...snapshot,
+          notice: `Ringkasan dibuat oleh ${res.actorName}: ${res.decisionsCreated} keputusan, ${res.tasksCreated} tugas baru.`,
+        };
+      }
+    } catch (err) {
+      if (snapshot) {
+        snapshot = { ...snapshot, notice: String(err) };
+      }
+    } finally {
+      roomSummarizingSet.delete(gid);
+      rerenderPreservingScroll();
+    }
+  });
+
+  document.querySelector("#toggle-poll-form-btn")?.addEventListener("click", () => {
+    if (!state.activeGroupId) return;
+    const gid = state.activeGroupId;
+    if (roomPollOpenMap.has(gid)) {
+      roomPollOpenMap.delete(gid);
+    } else {
+      roomPollOpenMap.set(gid, { question: "", options: ["", ""] });
+    }
+    rerenderPreservingScroll();
+  });
+
+  document.querySelector("#close-poll-form-btn")?.addEventListener("click", () => {
+    if (!state.activeGroupId) return;
+    roomPollOpenMap.delete(state.activeGroupId);
+    rerenderPreservingScroll();
+  });
+
+  document.querySelector<HTMLInputElement>("#poll-question-input")?.addEventListener("input", (ev) => {
+    if (!state.activeGroupId) return;
+    const draft = roomPollOpenMap.get(state.activeGroupId);
+    if (draft) {
+      draft.question = (ev.currentTarget as HTMLInputElement).value;
+    }
+  });
+
+  document.querySelectorAll<HTMLInputElement>(".poll-option-input").forEach((inp) => {
+    inp.addEventListener("input", () => {
+      if (!state.activeGroupId) return;
+      const draft = roomPollOpenMap.get(state.activeGroupId);
+      const idx = Number(inp.dataset.pollOptIdx);
+      if (draft && Number.isFinite(idx) && idx >= 0 && idx < draft.options.length) {
+        draft.options[idx] = inp.value;
+      }
+    });
+  });
+
+  document.querySelector("#poll-add-option-btn")?.addEventListener("click", () => {
+    if (!state.activeGroupId) return;
+    const draft = roomPollOpenMap.get(state.activeGroupId);
+    if (draft && draft.options.length < 6) {
+      draft.options.push("");
+      rerenderPreservingScroll();
+    }
+  });
+
+  document.querySelector("#poll-submit-btn")?.addEventListener("click", async () => {
+    if (!state.activeGroupId) return;
+    const gid = state.activeGroupId;
+    const draft = roomPollOpenMap.get(gid);
+    if (!draft) return;
+    try {
+      const msg = await invoke<RoomMessage>("create_room_poll", {
+        roomId: gid,
+        question: draft.question,
+        options: draft.options,
+      });
+      upsertRoomMessage(msg);
+      roomPollOpenMap.delete(gid);
+      rerenderPreservingScroll();
+    } catch (err) {
+      if (snapshot) {
+        snapshot = { ...snapshot, notice: String(err) };
+        rerenderPreservingScroll();
+      }
+    }
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-remove-pending-att]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!state.activeGroupId) return;
+      const gid = state.activeGroupId;
+      const attId = btn.dataset.removePendingAtt;
+      roomPendingAttachmentsMap.set(
+        gid,
+        (roomPendingAttachmentsMap.get(gid) ?? []).filter((a) => a.id !== attId)
+      );
+      rerenderPreservingScroll();
+    });
+  });
+
+  const groupFileInputEl = document.querySelector<HTMLInputElement>("#group-file-input");
+  document.querySelector("#group-attach-btn")?.addEventListener("click", () => {
+    groupFileInputEl?.click();
+  });
+  groupFileInputEl?.addEventListener("change", () => {
+    if (!state.activeGroupId || !groupFileInputEl.files?.length) return;
+    const files = Array.from(groupFileInputEl.files);
+    groupFileInputEl.value = "";
+    void prepareAndUploadFiles(state.activeGroupId, files);
+  });
+
+  const cleanupVoiceState = () => {
+    if (voiceRecState.timerId !== null) {
+      window.clearInterval(voiceRecState.timerId);
+      voiceRecState.timerId = null;
+    }
+    if (voiceRecState.stream) {
+      voiceRecState.stream.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+        }
+      });
+      voiceRecState.stream = null;
+    }
+    voiceRecState.mediaRecorder = null;
+    voiceRecState.chunks = [];
+    voiceRecState.active = false;
+    voiceRecState.mode = null;
+    voiceRecState.roomId = null;
+    voiceRecState.elapsedSec = 0;
+    voiceRecState.uploading = false;
+  };
+
+  const finishAndSendVoiceRecording = async () => {
+    const gid = voiceRecState.roomId;
+    if (!voiceRecState.active || !gid || voiceRecState.uploading) return;
+    voiceRecState.uploading = true;
+    rerenderPreservingScroll();
+    try {
+      let saved: SavedAttachmentRow;
+      if (voiceRecState.mode === "android") {
+        const rec = await invoke<VoiceRecordDto>("stop_voice_recording");
+        const dataUrl = `data:${rec.mimeType};base64,${rec.base64Data}`;
+        saved = await invoke<SavedAttachmentRow>("save_room_attachment", {
+          fileName: rec.fileName,
+          mimeType: rec.mimeType,
+          base64Data: dataUrl,
+        });
+        roomAttachmentDataUrlCache.set(saved.id, dataUrl);
+      } else {
+        const mr = voiceRecState.mediaRecorder;
+        if (!mr) throw new Error("MediaRecorder tidak aktif");
+        const blob = await new Promise<Blob>((resolve) => {
+          mr.onstop = () => resolve(new Blob(voiceRecState.chunks, { type: mr.mimeType || "audio/webm" }));
+          mr.stop();
+        });
+        const dataUrl = await readBlobAsDataUrl(blob);
+        const ext = (blob.type || "").includes("mp4") ? "m4a" : "webm";
+        saved = await invoke<SavedAttachmentRow>("save_room_attachment", {
+          fileName: `voice_${Date.now()}.${ext}`,
+          mimeType: blob.type || "audio/webm",
+          base64Data: dataUrl,
+        });
+        roomAttachmentDataUrlCache.set(saved.id, dataUrl);
+      }
+      const durText = formatDurationClock(voiceRecState.elapsedSec || 1);
+      cleanupVoiceState();
+      const dedupeKey =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `vn-${Date.now()}`;
+      const replyTarget = roomReplyTargetMap.get(gid) ?? null;
+      const sent = await invoke<RoomMessage>("send_message", {
+        roomId: gid,
+        contentText: `Voice Note (${durText})`,
+        clientDedupeKey: dedupeKey,
+        replyToId: replyTarget?.id ?? null,
+        targetMembers: null,
+        attachmentIds: [saved.id],
+        msgType: "voice",
+      });
+      upsertRoomMessage(sent);
+      roomReplyTargetMap.delete(gid);
+      void hydrateRoomExtras(gid);
+    } catch (err) {
+      cleanupVoiceState();
+      if (snapshot) {
+        snapshot = { ...snapshot, notice: String(err) };
+      }
+    } finally {
+      rerenderPreservingScroll();
+    }
+  };
+
+  document.querySelector("#voice-rec-cancel-btn")?.addEventListener("click", async () => {
+    const mode = voiceRecState.mode;
+    cleanupVoiceState();
+    if (mode === "android") {
+      await invoke("cancel_voice_recording").catch(() => {});
+    }
+    rerenderPreservingScroll();
+  });
+
+  document.querySelector("#voice-rec-send-btn")?.addEventListener("click", () => {
+    void finishAndSendVoiceRecording();
+  });
+
+  document.querySelector("#group-mic-btn")?.addEventListener("click", async () => {
+    if (!state.activeGroupId) return;
+    const gid = state.activeGroupId;
+    if (voiceRecState.active) {
+      void finishAndSendVoiceRecording();
+      return;
+    }
+    stopAllAudioPlayback();
+    try {
+      const perm = await invoke<AudioPermissionDto>("ensure_record_audio_permission");
+      if (!perm.granted) {
+        if (snapshot) {
+          snapshot = {
+            ...snapshot,
+            notice: "Izinkan akses mikrofon di popup Android, lalu ketuk tombol Rekam lagi.",
+          };
+          rerenderPreservingScroll();
+        }
+        return;
+      }
+      let mode: "android" | "web" = "android";
+      try {
+        await invoke("start_voice_recording");
+      } catch (nativeErr) {
+        const msg = String(nativeErr);
+        if (!msg.includes("desktop_use_mediarecorder")) {
+          throw nativeErr;
+        }
+        mode = "web";
+        if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+          throw new Error("Peramban tidak mendukung perekam suara.");
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mr = new MediaRecorder(stream);
+        voiceRecState.stream = stream;
+        voiceRecState.mediaRecorder = mr;
+        voiceRecState.chunks = [];
+        mr.ondataavailable = (ev) => {
+          if (ev.data.size > 0) voiceRecState.chunks.push(ev.data);
+        };
+        mr.start(250);
+      }
+      voiceRecState.active = true;
+      voiceRecState.roomId = gid;
+      voiceRecState.mode = mode;
+      voiceRecState.startedAtMs = Date.now();
+      voiceRecState.elapsedSec = 0;
+      voiceRecState.timerId = window.setInterval(() => {
+        if (!voiceRecState.active) return;
+        voiceRecState.elapsedSec = Math.floor((Date.now() - voiceRecState.startedAtMs) / 1000);
+        const timerEl = document.querySelector<HTMLElement>(".voice-rec-timer");
+        if (timerEl) {
+          timerEl.textContent = `Merekam ${formatDurationClock(voiceRecState.elapsedSec)} / 02:00`;
+        }
+        if (voiceRecState.elapsedSec >= 120) {
+          void finishAndSendVoiceRecording();
+        }
+      }, 400);
+      rerenderPreservingScroll();
+    } catch (err) {
+      cleanupVoiceState();
+      if (snapshot) {
+        snapshot = { ...snapshot, notice: String(err) };
+        rerenderPreservingScroll();
+      }
+    }
   });
 
   document.querySelectorAll<HTMLButtonElement>("[data-retry-msg-id]").forEach((btn) => {
@@ -9897,12 +11189,45 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector<HTMLInputElement>("#group-search-input")?.addEventListener("input", (ev) => {
     groupSearchQuery = (ev.currentTarget as HTMLInputElement).value;
+    const gid = state.activeGroupId;
+    if (gid) {
+      const q = groupSearchQuery.trim();
+      if (roomSearchDebounceTimer !== null) {
+        window.clearTimeout(roomSearchDebounceTimer);
+      }
+      if (!q) {
+        roomSearchStateMap.set(gid, { results: [], loading: false });
+      } else {
+        roomSearchStateMap.set(gid, {
+          results: roomSearchStateMap.get(gid)?.results ?? [],
+          loading: true,
+        });
+        roomSearchDebounceTimer = window.setTimeout(async () => {
+          try {
+            const hits = await invoke<RoomMessage[]>("search_room_messages", {
+              roomId: gid,
+              query: q,
+              limit: 25,
+            });
+            roomSearchStateMap.set(gid, { results: hits, loading: false });
+          } catch {
+            roomSearchStateMap.set(gid, { results: [], loading: false });
+          }
+          if (snapshot?.activeGroupId === gid && groupSearchOpen) {
+            rerenderPreservingScroll();
+          }
+        }, 220);
+      }
+    }
     rerenderPreservingScroll();
   });
 
   document.querySelector("#group-search-clear-btn")?.addEventListener("click", () => {
     groupSearchOpen = false;
     groupSearchQuery = "";
+    if (state.activeGroupId) {
+      roomSearchStateMap.delete(state.activeGroupId);
+    }
     rerenderPreservingScroll();
   });
 
@@ -10132,7 +11457,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     const gid = state.activeGroupId;
     if (!gid || groupSending) return;
     const raw = (groupDrafts[gid] ?? "").trim();
-    if (!raw) return;
+    const pendingAtts = roomPendingAttachmentsMap.get(gid) ?? [];
+    if (!raw && pendingAtts.length === 0) return;
     const group = state.groupChats.find((g) => g.id === gid);
     const chosen = (groupTargets[gid] ?? []).filter((t) =>
       group?.members.some((m) => sameAccountKey(m, t))
@@ -10159,9 +11485,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       );
       groupAutoChannels[gid] = chosenAutoChannels;
     }
+    const replyTarget = roomReplyTargetMap.get(gid) ?? null;
+    const attachmentIds = pendingAtts.map((a) => a.id);
     groupSending = true;
     forceChatScrollBottomKeys.add(`group:${gid}`);
     groupDrafts[gid] = "";
+    roomPendingAttachmentsMap.delete(gid);
+    roomReplyTargetMap.delete(gid);
     render();
     restoreScrollPosition();
     let ok = false;
@@ -10174,20 +11504,25 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         roomId: gid,
         contentText: raw,
         clientDedupeKey: dedupeKey,
-        replyToId: null,
+        replyToId: replyTarget?.id ?? null,
         targetMembers: chosen.length > 0 ? chosen : null,
+        attachmentIds: attachmentIds.length > 0 ? attachmentIds : null,
+        msgType: "text",
       });
       upsertRoomMessage(created);
       ok = true;
       forceChatScrollBottomKeys.add(`group:${gid}`);
+      void hydrateRoomExtras(gid);
     } catch (err) {
       if (snapshot) {
         snapshot = { ...snapshot, notice: String(err) };
       }
     } finally {
       groupSending = false;
-      if (!ok && !groupDrafts[gid]) {
-        groupDrafts[gid] = raw;
+      if (!ok) {
+        if (!groupDrafts[gid] && raw) groupDrafts[gid] = raw;
+        if (pendingAtts.length > 0) roomPendingAttachmentsMap.set(gid, pendingAtts);
+        if (replyTarget) roomReplyTargetMap.set(gid, replyTarget);
       }
       render();
       restoreScrollPosition();
@@ -14941,6 +16276,22 @@ async function bootstrap(): Promise<void> {
     const msg = event.payload;
     upsertRoomMessage(msg);
     if (snapshot?.activeGroupId === msg.roomId && viewMode === "groups") {
+      rerenderPreservingScroll();
+    }
+  });
+
+  await listen<CascadeStatusEvent>("room:cascade_status", (event) => {
+    const st = event.payload;
+    roomCascadeStatusMap.set(st.roomId, st);
+    if (snapshot?.activeGroupId === st.roomId && viewMode === "groups") {
+      rerenderPreservingScroll();
+    }
+  });
+
+  await listen<RoomPolicyConfig>("room:policy_updated", (event) => {
+    const cfg = event.payload;
+    roomPolicyMap.set(cfg.roomId, cfg);
+    if (snapshot?.activeGroupId === cfg.roomId && viewMode === "groups") {
       rerenderPreservingScroll();
     }
   });

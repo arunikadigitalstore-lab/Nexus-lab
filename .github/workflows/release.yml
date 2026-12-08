@@ -115,12 +115,26 @@ jobs:
       - name: Run Rust unit tests (CI gate)
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib -- --nocapture
       - run: npm run tauri -- android init --ci --skip-targets-install
-      - name: Configure stable Android 15 targetSdk
+      - name: Configure stable Android 15 targetSdk & adjustResize
         run: |
           gradle_file="src-tauri/gen/android/app/build.gradle.kts"
           if [ -f "$gradle_file" ]; then
             sed -i -E 's/compileSdk\s*=\s*[0-9]+/compileSdk = 36/g; s/targetSdk\s*=\s*[0-9]+/targetSdk = 35/g' "$gradle_file"
             grep -E 'compileSdk|targetSdk' "$gradle_file" || true
+          fi
+          manifest_file="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
+          if [ -f "$manifest_file" ]; then
+            python3 - << 'PY'
+          import pathlib, re
+          p = pathlib.Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
+          txt = p.read_text(encoding="utf-8")
+          if "windowSoftInputMode" in txt:
+              txt = re.sub(r'android:windowSoftInputMode="[^"]*"', 'android:windowSoftInputMode="adjustResize"', txt)
+          else:
+              txt = re.sub(r'(<activity\b[^>]*android:name="\.MainActivity")', r'\1 android:windowSoftInputMode="adjustResize"', txt, count=1)
+          p.write_text(txt, encoding="utf-8")
+          PY
+            grep -n 'windowSoftInputMode' "$manifest_file" || true
           fi
       - name: Build APK (ARM64 release binary)
         run: |
