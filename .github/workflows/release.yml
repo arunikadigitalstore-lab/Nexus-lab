@@ -152,7 +152,7 @@ jobs:
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
-            --min-sdk-version 29 \
+            --min-sdk-version 24 \
             --ks "$debug_ks" --ks-key-alias androiddebugkey \
             --ks-pass pass:android --key-pass pass:android \
             --out "$RUNNER_TEMP/nexus-lab-android-arm64-debug.apk" \
@@ -182,7 +182,7 @@ jobs:
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
-            --min-sdk-version 29 \
+            --min-sdk-version 24 \
             --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
             --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
             --out "$RUNNER_TEMP/nexus-lab-android-arm64-release.apk" \
@@ -191,7 +191,8 @@ jobs:
         run: |
           for apk in "$RUNNER_TEMP"/nexus-lab-android-arm64-*.apk; do
             "$ANDROID_HOME/build-tools/$BUILD_TOOLS/zipalign" -c -P 16 4 "$apk"
-            verify_out=$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$apk")
+            "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify "$apk"
+            verify_out=$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$apk")
             printf '%s\n' "$verify_out"
             printf '%s\n' "$verify_out" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
             printf '%s\n' "$verify_out" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true"
